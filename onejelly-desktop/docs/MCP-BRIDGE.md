@@ -35,7 +35,7 @@
   "port": 18765,
   "token": "<64-hex-token>",
   "pid": 12345,
-  "version": "2.12.6"
+  "version": "2.12.7"
 }
 ```
 
