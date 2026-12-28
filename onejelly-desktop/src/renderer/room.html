@@ -4227,7 +4227,7 @@ function waterline(){
  return room.filling?cap((t-room.filling)/FILL_TIME):0
 }
 function returnGlass(){
- if(room.filling)faucet(false)
+ if(g.tumbler.sink&&room.tap)faucet(false)
  g.tumbler.sink=false;dropLayout('glass')
  if(carry==='glass')carry=null
 }
@@ -4499,7 +4499,7 @@ function putDown(k,x,y,fly=false,gesture=null){
    const ok=target==='oven'?bake(k):cook(k)
    if(ok)return
   }
-  if(target==='fridge'&&baskets.includes(k)&&y>166){dropLayout(k);carry=null;sound('dish');save(g);return}
+  if(target==='fridge'&&shelfKeys.includes(k)&&y>166){dropLayout(k);carry=null;sound('dish');save(g);return}
   let spot=moveSpot(k,x,y,{target})
   if(spot){
    if(fromDish(k)||['fried','baked'].includes(k))parcel(g,getFood(k),...spot)
@@ -5296,7 +5296,15 @@ function syncHouse(next){
  }
  check();scheduleBell()
 }
-window.addEventListener('storage',e=>{if(!desktopApi&&e.key===SLOT&&e.newValue)syncHouse(JSON.parse(e.newValue))})
+window.addEventListener('storage',e=>{
+ if(desktopApi||e.key!==SLOT||!e.newValue)return
+ let next
+ try{next=JSON.parse(e.newValue)}catch{return}
+ if(!['start','name','live','gone'].includes(next?.stage))return
+ if(!next.layout||typeof next.layout!=='object'||Array.isArray(next.layout))return
+ if(!next.stock||typeof next.stock!=='object'||Array.isArray(next.stock))return
+ syncHouse(next)
+})
 window.addEventListener('pageshow',e=>{if(!desktopApi&&e.persisted)syncHouse(initial())})
 window.addEventListener('resize',sizeGame);window.visualViewport?.addEventListener('resize',sizeGame)
 window.visualViewport?.addEventListener('scroll',sizeGame);
