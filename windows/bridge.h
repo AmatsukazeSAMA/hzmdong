@@ -55,11 +55,12 @@ static constexpr wchar_t RoomBridge[]=LR"webview(
     if(shared.length!==width*height+248*124){shared=null;post('failed');return}
     miniKinds.push('winD')
     const preview=!!event.additionalData?.preview
-    if(preview){
-      now=Date.now();t=performance.now();g=fresh();g.stage='name';g.gender=1;g.name='桃冻'
+    // The page has already loaded its save. Later generations also start at 'start'.
+    if(preview&&g.stage==='start'&&g.generation===0){
+      now=Date.now();t=performance.now();g.stage='name';g.gender=1;g.name='桃冻'
       g.hue=4;g.music=false;arrive(g,now);show('');settle('rug',true)
       pet.untilWake=now+3600000;pet.nextAct=t+3600000;pet.nextTalk=t+3600000
-      redraw()
+      save(g);redraw()
     }
     // A pointer release and a key press use the same original canTravel() rules.
     window.addEventListener('pointerup',()=>{

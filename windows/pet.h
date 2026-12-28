@@ -87,9 +87,14 @@ static void newTrip(bool dropped){
         int n=MulDiv(155,GetDpiForWindow(room),96);
         center={area.right-n,area.bottom-n};
     }
+    // The hidden pet may be on a different monitor from the room or the drop point.
+    if(MonitorFromWindow(pet,MONITOR_DEFAULTTONEAREST)!=MonitorFromPoint(center,MONITOR_DEFAULTTONEAREST)){
+        RECT area=work(center);
+        SetWindowPos(pet,nullptr,area.left,area.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+    }
+    dpi=GetDpiForWindow(pet);
     placed=true;named=pressed=moved=false;linger=0;
     outside=waiting=true;sentAt=GetTickCount64();
-    dpi=GetDpiForWindow(room);
     SetTimer(room,FrameTimer,80,nullptr);
 }
 static void returnToRoom(){
