@@ -1,0 +1,50 @@
+{
+  "name": "onejelly-desktop",
+  "version": "2.12.6",
+  "description": "一颗小冻 2.12.6 Windows 透明桌宠桌面版",
+  "main": "src/main/index.js",
+  "author": "OneJelly",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test:unit": "node --test test/saveStore.test.js test/displayBounds.test.js test/bridgeServer.test.js",
+    "build": "electron-builder --win portable --x64",
+    "build:dir": "electron-builder --win --x64 --dir"
+  },
+  "devDependencies": {
+    "electron": "^38.8.6",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.onejelly.desktop",
+    "productName": "OneJelly",
+    "asar": true,
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": true
+    },
+    "portable": {
+      "artifactName": "OneJelly.exe",
+      "unicode": true
+    }
+  }
+}

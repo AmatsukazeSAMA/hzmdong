@@ -1,0 +1,31 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+out/
+*.exe
+*.blockmap
+*.yml.bak
+
+# Local saves, backups, logs & temporary files
+save/
+*.log
+npm-debug.log*
+*.tmp
+*.bak
+room.json
+room.corrupt-*.json
+
+# Secrets, env & signing certs
+.env
+.env.*
+*.pfx
+*.p12
+*.pem
+*.key
+
+# Local screenshots & editor/OS metadata
+desktop-pet-screenshot.png
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

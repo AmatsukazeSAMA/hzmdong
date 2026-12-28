@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src data:; media-src data:; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<meta charset="utf-8">
+<title>一颗小冻</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;user-select:none;-webkit-user-select:none}
+html,body{width:100%;height:100%;overflow:hidden;background:transparent !important}
+#stage{position:fixed;inset:0;width:220px;height:220px;background:transparent}
+#petCanvas{position:absolute;left:0;top:0;width:220px;height:220px;display:block;image-rendering:pixelated;background:transparent}
+#nameTag{position:fixed;pointer-events:none;image-rendering:auto;z-index:2}
+#nameTag[hidden]{display:none}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="petCanvas" width="110" height="110"></canvas>
+  <canvas id="nameTag" hidden width="1" height="1" aria-hidden="true"></canvas>
+</div>
+<script>
+'use strict';
+
+// Lightweight transparent desktop pet renderer.
+// Shares the room’s color palettes, jelly() silhouette, pixel digits and name tag rendering.
+// Never holds full save data or executes fresh()/initial()/tickLife()/save().
+
+const W = 110, H = 110, CSS_W = 220, CSS_H = 220;
+const round = Math.round, abs = Math.abs, max = Math.max, min = Math.min, floor = Math.floor, sin = Math.sin, PI = Math.PI;
+const cap = (x, lo = 0, hi = 1) => min(hi, max(lo, x));
+
+const FOCUS = 25 * 60000, BREAK = 5 * 60000;
+const TAG_HOLD = 5000, TAG_LINGER = 3000;
+const DRAG_THRESHOLD = 6;
+const DOUBLE_CLICK_MS = 380;
+const DOUBLE_CLICK_DIST = 14;
+
+const petCanvas = document.getElementById('petCanvas');
+const ctx = petCanvas.getContext('2d', { alpha: true });
+const nameTag = document.getElementById('nameTag');
+
+const pixels = new Uint32Array(W * H);
+const jellyMask = new Uint8Array(W * H);
+const frameData = new ImageData(new Uint8ClampedArray(pixels.buffer), W, H);
+const mem = new Map();
+
+function rgb(r, g, b) {
+  return (0xff000000 | (round(b) << 16) | (round(g) << 8) | round(r)) >>> 0;
+}
+function col(c) {
+  if (typeof c === 'number') return c;
+  if (mem.has(c)) return mem.get(c);
+  const k = parseInt(c, 16);
+  const n = rgb(k >> 16, (k >> 8) & 255, k & 255);
+  mem.set(c, n);
+  return n;
+}
+function mix(a, b, f) {
+  a = col(a);
+  b = col(b);
+  const p = 1 - f;
+  return rgb(
+    (a & 255) * p + (b & 255) * f,
+    ((a >> 8) & 255) * p + ((b >> 8) & 255) * f,
+    ((a >> 16) & 255) * p + ((b >> 16) & 255) * f
+  );
+}
+function dot(x, y, c) {
+  x = round(x);
+  y = round(y);
+  if (x >= 0 && x < W && y >= 0 && y < H) pixels[x + y * W] = col(c);
+}
+function R(x, y, w, h, c) {
+  x = round(x);
+  y = round(y);
+  c = col(c);
+  const a = max(0, x), b = min(W, x + round(w)), to = min(H, y + round(h));
+  if (a >= b) return;
+  for (let j = max(0, y); j < to; j++) pixels.fill(c, j * W + a, j * W + b);
+}
+function box(x, y, w, h, c, o, r = 2) {
+  if (o) {
+    box(x, y, w, h, o, null, r);
+    return box(x + 1, y + 1, w - 2, h - 2, c, null, max(0, r - 1));
+  }
+  for (let j = 0; j < h; j++) {
+    const d = max(0, r - min(j, h - 1 - j));
+    const k = r - round(Math.sqrt(r * r - d * d));
+    R(x + k, y + j, w - 2 * k, 1, c);
+  }
+}
+
+const white = 'fffef0';
+const jellyPalettes = [
+  ['286e62', '3cae82', '81e399', 'b0f8ac', 'e3ffa8', '145f57'],
+  ['744256', 'cd6882', 'ffa0aa', 'ffbfbd', 'ffdfaf', '8a405a'],
+  ['435488', '588dbb', '7cd6ec', '9feef3', 'c6ffe7', '315381'],
+  ['925444', 'e68040', 'ffba54', 'ffd56f', 'fff2a4', '934828'],
+  ['5f467e', '976bc5', 'cfa1f1', 'e8bdf6', 'ffdbed', '754690'],
+  ['884a3c', 'ec855e', 'ffa577', 'ffc68d', 'ffebaa', '853f42'],
+  ['497335', '89bd49', 'bfdf6e', 'e4f99b', 'faffbe', '416835'],
+  ['556484', '678ccc', '9ab0ff', 'c4d5ff', 'd9f6ff', '39477b'],
+  ['87725c', 'd1b794', 'fff1d4', 'fff7e8', 'ffffff', '694739'],
+  ['206965', '269d92', '4adbc1', '83f4d8', 'caffdf', '184c52'],
+  ['8f3d46', 'ce4145', 'ff6d60', 'ff9981', 'ffda98', '702633'],
+  ['503565', '70419a', '9360d0', 'c98cf0', 'ffd2fb', '452050'],
+  ['603d38', '985b47', 'c58864', 'e4ad82', 'ffd7a5', '482831'],
+  ['38425e', '586785', '8999b3', 'b5c9da', 'ececee', '252e47'],
+  ['883d6c', 'cc4c92', 'fc81c3', 'ffa9d6', 'ffe1eb', '702450'],
+  ['907231', 'd8ad39', 'ffe565', 'fff39e', 'fffed1', '70472a']
+];
+function tinted(j) {
+  const g = cap(j.dirt || 0, 0, .93);
+  return jellyPalettes[j.hue].map((c, i) => mix(c, i === 5 ? '161420' : '282432', g));
+}
+
+const headEdge = [12, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 16, 16, 15, 13, 11, 8];
+const earGap = [7, 6, 5, 5, 5, 4, 3];
+
+function jelly(x, y, j, S = 1) {
+  const [ol, shade, main, shine, lit, face] = tinted(j);
+  const hl = mix(white, main, (j.dirt || 0) * .7);
+  const squash = j.squash || 0, stretch = j.stretch || 0;
+  const sx = S * (1 + squash * .13 - stretch * .1);
+  const sy = S * (1 - squash * .21 + stretch * .12);
+  const h = (j.mood === 2 ? 1 : 0), f = j.look || 0, dy = j.ear || 0;
+  function r(a, b, w, d, c) {
+    const X = round(x + a * sx), Y = round(y + (b - 27) * sy);
+    R(X, Y, max(1, round(x + (a + w) * sx) - X), max(1, round(y + (b + d - 27) * sy) - Y), c);
+  }
+  function pix(a, b, c) { r(a, b, 1, 1, c); }
+
+  const lo = earGap;
+  for (let b = 0; b < 27; b++) {
+    const edge = headEdge[b];
+    if (b < 7) {
+      for (const i of [-1, 1]) {
+        const z = i < 0 ? -edge : lo[b], w = edge - lo[b] + 1, b0 = b + (i === 1 ? dy : h);
+        r(z, b0, w, 1, ol);
+        if (b > 0) {
+          r(z + 1, b0, w - 2, 1, b <= 1 ? lit : shade);
+          if (b > 1) r(z + 2, b0, w - 4, 1, b < 4 ? shine : main);
+        }
+      }
+    } else {
+      r(-edge, b, edge * 2 + 1, 1, ol);
+      if (b === 26) continue;
+      const k = b >= 24 ? 1 : 0;
+      r(1 - edge + k, b, 2 * (edge - k) - 1, 1, b === 25 ? lit : shade);
+      if (b === 7) {
+        r(-13, b, 27, 1, main);
+        r(-4, b, 9, 1, ol);
+        continue;
+      }
+      if (b < 24) {
+        const w = edge - 3 - (b === 23 ? 1 : 0);
+        r(-w, b, w * 2 + 1, 1, b > 21 ? shine : main);
+        if (b > 14 && b < 22) {
+          const a = min(w, round(7 + (b - 15) * 1.4));
+          r(-a, b, 2 * a, 1, mix(shine, main, .37));
+        }
+      }
+      if (b < 21) r(-edge + 1, b, 1, 1, lit);
+      if (b >= 20 && b < 24) r(edge - 2, b, 1, 1, shine);
+    }
+  }
+  r(-5, 8, 11, 1, lit); r(-12, 2 + h, 4, 1, lit); r(-13, 3 + h, 2, 4, lit);
+  r(8, 2 + dy, 3, 1, hl); r(9, 3 + dy, 3, 2, hl); r(11, 5 + dy, 2, 1, lit); r(-10, 4 + h, 2, 2, hl);
+  r(10, 10, 3, 1, hl); r(11, 11, 3, 2, hl); r(13, 13, 2, 1, hl); r(14, 15, 1, 2, hl);
+  r(-14, 12, 2, 3, lit); r(-15, 18, 2, 2, lit); r(-14, 20, 3, 2, lit); r(-12, 22, 3, 1, lit);
+  const a = f, b = 15, drowsy = j.sleep || j.sick || j.mood === 2;
+  for (const i of [-1, 1]) {
+    const z = i * 6 + a;
+    if (drowsy || j.blink) r(z - 1, b + 2, 4, 1, face);
+    else if (j.mood === 1) { r(z - 1, b + 1, 3, 1, face); pix(z - 2, b + 2, face); pix(z + 2, b + 2, face); }
+    else r(z - 1, b, 2, 3, face);
+    if (j.mood === 1 || drowsy) r(z - 2, b + 4, 4, 1, mix(main, 'ff907f', .65));
+  }
+  if (j.chat && !j.sleep) { r(a - 1, b + 2, 3, 3, face); r(a, b + 4, 1, 1, 'ff9c8b'); }
+  else if (j.mood === 1 && !drowsy) { r(a - 1, b + 4, 3, 1, face); pix(a - 2, b + 3, face); pix(a + 2, b + 3, face); }
+  else if (drowsy) r(a - 1, b + 4, 3, 1, face);
+  else { r(a - 2, b + 3, 2, 1, face); r(a + 1, b + 3, 2, 1, face); pix(a, b + 2, face); }
+  if (j.mood === 3 && !j.sleep) {
+    for (const [z, m] of [[-13, 4], [-10, 6], [-7, 3]]) {
+      r(z, 5, 1, m, '454453');
+      r(z + 1, 5, 1, m - 1, mix(shade, '454453', .26));
+    }
+  }
+}
+
+const digits = ['75557', '26227', '71747', '71717', '55711', '74717', '74757', '71111', '75757', '75717'];
+function num(x, y, n, c, s = 1) {
+  const a = String(n);
+  x -= round(((a.length * 4 - 1) * s) / 2);
+  for (let i = 0; i < a.length; i++) {
+    for (let j = 0; j < 5; j++) {
+      for (let k = 0; k < 3; k++) {
+        if (Number(digits[+a[i]][j]) & (4 >> k)) R(x + (4 * i + k) * s, y + j * s, s, s, c);
+      }
+    }
+  }
+}
+function showTime(seconds) {
+  const two = (n) => String(n).padStart(2, '0');
+  return two(floor(seconds / 60)) + ':' + two(seconds % 60);
+}
+function focusPhase(study, ms) {
+  if (!study) return { mode: '', remaining: 0 };
+  const passed = max(0, ms - study.start);
+  if (passed < FOCUS) return { mode: 'work', remaining: Math.ceil((FOCUS - passed) / 1000) };
+  if (passed < FOCUS + BREAK) return { mode: 'break', remaining: Math.ceil((FOCUS + BREAK - passed) / 1000) };
+  return { mode: 'done', remaining: 0 };
+}
+
+const genderGlyph = [
+  ['......#####', '.........##', '........###', '.......##.#', '..####.##.#', '.##..###...', '##....##...', '##....##...', '##....##...', '.##..##....', '..####.....'],
+  ['..####..', '.##..##.', '##....##', '##....##', '##....##', '.##..##.', '..####..', '...##...', '.######.', '.######.', '...##...', '...##...']
+];
+
+function isNamed(s) {
+  return Boolean(s && typeof s.name === 'string' && s.name.length > 0 && (s.gender === 0 || s.gender === 1));
+}
+function tagPosition(x, y, u, w, h) {
+  const width = 62 * u, height = 31 * u;
+  const left = round(cap(x - width / 2, 5, max(5, w - width - 5)));
+  const under = y - height < 4;
+  const top = round(cap(under ? y + 70 : y - height, 4, max(4, h - height - 4)));
+  return { left, top, width, height, under, tip: round(cap((x - left) / u, 9, 53)) };
+}
+function paintTag(el, pos, u, s) {
+  const { under, tip } = pos;
+  const key = [s.name, s.gender, u, under, tip].join('|');
+  if (el._key === key) return;
+  el._key = key;
+  const scale = 4;
+  el.width = 62 * scale;
+  el.height = 31 * scale;
+  const tctx = el.getContext('2d');
+  const rect = (a, b, w, h, c) => {
+    tctx.fillStyle = c;
+    tctx.fillRect(a * scale, b * scale, w * scale, h * scale);
+  };
+  const edge = '#775e49', paper = '#fffae9', rim = '#efc892';
+  const yy = under ? 6 : 0;
+  const outline = (x, y, w, h, c) => {
+    rect(x + 5, y, w - 10, h, c);
+    rect(x + 3, y + 1, w - 6, h - 2, c);
+    rect(x + 1, y + 3, w - 2, h - 6, c);
+    rect(x, y + 5, w, h - 10, c);
+  };
+  outline(0, yy + 1, 62, 24, '#7d573c45');
+  outline(0, yy, 62, 24, edge);
+  outline(1, yy + 1, 60, 22, rim);
+  outline(1, yy + 1, 60, 20, paper);
+  rect(6, yy + 1, 49, 1, '#fffffa');
+  for (let i = 0; i < 6; i++) {
+    const off = under ? yy - i : yy + 23 + i;
+    rect(tip - 5 + i, off, 11 - i * 2, 1, edge);
+    if (i < 5) rect(tip - 4 + i, off, 9 - i * 2, 1, i < 3 ? paper : rim);
+  }
+  if (!under) {
+    rect(tip - 4, yy + 21, 9, 2, paper);
+    rect(tip - 5, yy + 21, 11, 1, paper);
+  }
+  const glyph = genderGlyph[s.gender];
+  const color = s.gender ? '#c85a5b' : '#327d99';
+  for (let i = 0; i < glyph.length; i++) {
+    for (let j = 0; j < glyph[i].length; j++) {
+      if (glyph[i][j] === '#') rect((s.gender ? 45 : 44) + j, yy + 6 + i, 1, 1, color);
+    }
+  }
+  tctx.fillStyle = '#523f32';
+  tctx.font = '600 ' + (13 * scale) + 'px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif';
+  tctx.textBaseline = 'middle';
+  tctx.textAlign = 'center';
+  tctx.fillText(s.name, 22 * scale, (yy + 11.7) * scale, 32 * scale);
+}
+
+let petTripId = 0;
+let petState = null;
+let readySent = false;
+let currentHeadYCss = 83;
+
+// Interaction state
+let ignoringMouse = true;
+let pointerId = null;
+let downX = 0, downY = 0, downAt = 0;
+let isDragging = false;
+let holdRevealed = false;
+let badge = null;
+let lastClickAt = 0, lastClickX = 0, lastClickY = 0;
+let dragMoveQueued = false;
+
+function setIgnoring(ignore) {
+  if (isDragging && ignore) return;
+  if (ignore === ignoringMouse) return;
+  ignoringMouse = ignore;
+  petCanvas.style.cursor = ignore ? 'default' : 'grab';
+  window.oneJellyPet.setIgnoreMouse(ignore);
+}
+
+function isHitOnJelly(clientX, clientY) {
+  const rect = petCanvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return false;
+  const lx = floor(((clientX - rect.left) / rect.width) * W);
+  const ly = floor(((clientY - rect.top) / rect.height) * H);
+  if (lx < 0 || lx >= W || ly < 0 || ly >= H) return false;
+  return jellyMask[lx + ly * W] === 1;
+}
+
+function hideTag() {
+  badge = null;
+  nameTag.hidden = true;
+  if (nameTag._key) {
+    nameTag.width = 1;
+    nameTag._key = '';
+  }
+}
+
+function cancelPointerState() {
+  if (isDragging) {
+    isDragging = false;
+    window.oneJellyPet.dragEnd();
+  }
+  pointerId = null;
+  holdRevealed = false;
+  petCanvas.style.cursor = ignoringMouse ? 'default' : 'grab';
+}
+
+function updateTag(ms) {
+  if (pointerId !== null && !isDragging && !holdRevealed && isNamed(petState) && ms - downAt > TAG_HOLD) {
+    holdRevealed = true;
+    lastClickAt = 0;
+    badge = { start: ms, end: Infinity, generation: petState.generation };
+  }
+  if (!badge) return;
+  if (!isNamed(petState) || petState.generation !== badge.generation || ms >= badge.end || (badge.end === Infinity && !holdRevealed)) {
+    hideTag();
+    return;
+  }
+  const u = 1.65;
+  const above = max(4 + 31 * u, currentHeadYCss - 6);
+  const pos = tagPosition(CSS_W * 0.5, above, u, CSS_W, CSS_H);
+  const alpha = min(1, max(.45, (ms - badge.start) / 100), cap((badge.end - ms) / 250));
+  paintTag(nameTag, pos, u, petState);
+  nameTag.style.left = pos.left + 'px';
+  nameTag.style.top = pos.top + 'px';
+  nameTag.style.width = pos.width + 'px';
+  nameTag.style.height = pos.height + 'px';
+  nameTag.style.opacity = String(alpha);
+  nameTag.hidden = false;
+}
+
+function updateHover(clientX, clientY) {
+  if (isDragging) return;
+  const hit = isHitOnJelly(clientX, clientY);
+  setIgnoring(!hit);
+}
+
+window.addEventListener('mousemove', (ev) => {
+  updateHover(ev.clientX, ev.clientY);
+});
+
+window.addEventListener('mouseleave', () => {
+  if (!isDragging) setIgnoring(true);
+});
+
+petCanvas.addEventListener('pointerdown', (ev) => {
+  if (ev.button !== 0 || pointerId !== null) return;
+  if (!isHitOnJelly(ev.clientX, ev.clientY)) {
+    setIgnoring(true);
+    return;
+  }
+  ev.preventDefault();
+  setIgnoring(false);
+  pointerId = ev.pointerId;
+  downX = ev.clientX;
+  downY = ev.clientY;
+  downAt = performance.now();
+  isDragging = false;
+  holdRevealed = false;
+  if (badge && badge.end !== Infinity) hideTag();
+  try {
+    petCanvas.setPointerCapture(pointerId);
+  } catch {
+    // Ignore capture errors.
+  }
+});
+
+petCanvas.addEventListener('pointermove', (ev) => {
+  if (pointerId === null) {
+    updateHover(ev.clientX, ev.clientY);
+    return;
+  }
+  if (ev.pointerId !== pointerId) return;
+  const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
+  if (!isDragging) {
+    if (moved > DRAG_THRESHOLD) {
+      isDragging = true;
+      holdRevealed = false;
+      lastClickAt = 0;
+      hideTag();
+      petCanvas.style.cursor = 'grabbing';
+      window.oneJellyPet.dragStart();
+      window.oneJellyPet.dragMove();
+    }
+    return;
+  }
+  if (!dragMoveQueued) {
+    dragMoveQueued = true;
+    requestAnimationFrame(() => {
+      dragMoveQueued = false;
+      if (isDragging) window.oneJellyPet.dragMove();
+    });
+  }
+});
+
+petCanvas.addEventListener('pointerup', (ev) => {
+  if (ev.pointerId !== pointerId) return;
+  const nowPerf = performance.now();
+  const wasDragging = isDragging;
+  const wasRevealed = holdRevealed || (!wasDragging && isNamed(petState) && nowPerf - downAt > TAG_HOLD);
+  if (wasRevealed && !badge && isNamed(petState)) {
+    badge = { start: nowPerf, end: nowPerf + TAG_LINGER, generation: petState.generation };
+  }
+
+  try {
+    if (petCanvas.hasPointerCapture(pointerId)) petCanvas.releasePointerCapture(pointerId);
+  } catch {
+    // Ignore.
+  }
+
+  pointerId = null;
+  holdRevealed = false;
+
+  if (wasDragging) {
+    isDragging = false;
+    window.oneJellyPet.dragEnd();
+    lastClickAt = 0;
+    updateHover(ev.clientX, ev.clientY);
+    return;
+  }
+
+  if (wasRevealed) {
+    if (badge) badge.end = nowPerf + TAG_LINGER;
+    lastClickAt = 0;
+    updateHover(ev.clientX, ev.clientY);
+    return;
+  }
+
+  // Quick tap: single click does nothing; double click recalls pet.
+  if (
+    lastClickAt > 0 &&
+    nowPerf - lastClickAt <= DOUBLE_CLICK_MS &&
+    Math.hypot(ev.clientX - lastClickX, ev.clientY - lastClickY) <= DOUBLE_CLICK_DIST
+  ) {
+    lastClickAt = 0;
+    hideTag();
+    window.oneJellyPet.recall();
+    return;
+  }
+
+  lastClickAt = nowPerf;
+  lastClickX = ev.clientX;
+  lastClickY = ev.clientY;
+  updateHover(ev.clientX, ev.clientY);
+});
+
+petCanvas.addEventListener('pointercancel', () => {
+  cancelPointerState();
+  hideTag();
+  setIgnoring(true);
+});
+
+window.addEventListener('blur', () => {
+  if (pointerId !== null && !isDragging) {
+    pointerId = null;
+    holdRevealed = false;
+  }
+  if (badge && badge.end === Infinity) {
+    hideTag();
+  }
+});
+
+document.addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+document.addEventListener('keydown', (ev) => {
+  if (
+    ev.repeat ||
+    ev.isComposing ||
+    ev.ctrlKey ||
+    ev.altKey ||
+    ev.metaKey ||
+    ev.shiftKey
+  ) {
+    return;
+  }
+  if (ev.key?.toLowerCase() === 'd' || ev.code === 'KeyD') {
+    ev.preventDefault();
+    cancelPointerState();
+    hideTag();
+    window.oneJellyPet.recall();
+  }
+});
+
+let lastFrame = -1000;
+const MASK_BYTES = Math.ceil((W * H) / 8);
+const packedMask = new Uint8Array(MASK_BYTES);
+let lastMaskHash = 0;
+
+function syncMaskToMain(force = false) {
+  packedMask.fill(0);
+  let hash = 2166136261;
+  for (let i = 0; i < jellyMask.length; i++) {
+    if (jellyMask[i]) {
+      packedMask[i >> 3] |= (1 << (i & 7));
+      hash = Math.imul(hash ^ (i + 1), 16777619) >>> 0;
+    }
+  }
+  if (force || hash !== lastMaskHash) {
+    lastMaskHash = hash;
+    window.oneJellyPet.updateMask(packedMask);
+  }
+}
+
+function drawFrame(ms) {
+  requestAnimationFrame(drawFrame);
+  if (!petState) return;
+  if (readySent && ms - lastFrame < 50) return;
+  lastFrame = ms;
+
+  pixels.fill(0);
+  jellyMask.fill(0);
+
+  const phase = ms % 12000;
+  const jumpLogical = !isDragging && !petState.sick && phase < 700
+    ? round(9 * abs(sin((phase * PI) / 350)))
+    : 0;
+  const baseY = 88;
+  const drawY = baseY - jumpLogical;
+  const scale = 1.72;
+
+  const jObj = {
+    hue: petState.hue,
+    blink: ms % 3850 < 155,
+    look: isDragging ? 0 : round(.8 * sin(ms / 1650)),
+    mood: petState.sick ? 2 : 0,
+    ear: sin(ms / 400) > .91 ? 1 : 0,
+    squash: petState.sick ? .55 : .16 * sin(ms / 450),
+    stretch: jumpLogical > 3 ? .22 : 0,
+    dirt: petState.dirt,
+    sick: petState.sick
+  };
+
+  jelly(55, drawY, jObj, scale);
+
+  // Record exact rendered silhouette pixels for mouse hit-testing before optional timer pill.
+  for (let i = 0; i < pixels.length; i++) {
+    if ((pixels[i] >>> 24) > 0) jellyMask[i] = 1;
+  }
+  syncMaskToMain(!readySent);
+
+  const sy = scale * (1 - (jObj.squash || 0) * .21 + (jObj.stretch || 0) * .12);
+  currentHeadYCss = (drawY - 27 * sy) * (CSS_H / H);
+
+  // Pomodoro countdown pill (read-only visual synced from room deadline).
+  const left = focusPhase(petState.study, Date.now());
+  if (left.remaining > 0) {
+    const rim = left.mode === 'break' ? '498773' : 'b65a45';
+    const color = left.mode === 'break' ? '2c836f' : 'af5540';
+    box(33, 94, 44, 11, 'fffbea', rim, 2);
+    showTime(left.remaining).split('').forEach((ch, j) => {
+      if (ch === ':') {
+        dot(55, 98, color);
+        dot(55, 101, color);
+      } else {
+        num(41 + 7 * j, 97, +ch, color, 1);
+      }
+    });
+  }
+
+  ctx.putImageData(frameData, 0, 0);
+  updateTag(ms);
+
+  if (!readySent && petTripId > 0) {
+    readySent = true;
+    window.oneJellyPet.notifyReady(petTripId);
+  }
+}
+
+window.oneJellyPet.onState((payload) => {
+  if (!payload || !payload.state) return;
+  if (Number.isInteger(payload.tripId) && payload.tripId > 0) {
+    petTripId = payload.tripId;
+  }
+  petState = payload.state;
+  if (badge && petState.generation !== badge.generation) {
+    hideTag();
+  }
+});
+
+requestAnimationFrame(drawFrame);
+</script>
+</body>
+</html>
