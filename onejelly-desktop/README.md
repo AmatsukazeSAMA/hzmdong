@@ -1,10 +1,26 @@
 # OneJelly 2.12.7 Windows 桌面版（透明桌宠）
 
-基于仓库最新 `index.html`（一颗小冻 `2.12.7`）封装的 Windows Electron 离线单文件版本，保留原版全部美术、16 套配色、像素动画、音效、音乐、中文界面与养成规则，并新增 Windows 透明置顶桌宠窗口与原子化本地文件存档。
+基于一颗小冻 2.12.7 的 Windows Electron 桌宠，支持透明置顶、点击穿透和本地存档。
+
+## 从源码运行和打包
+
+在 Windows 10/11 x64 上安装 [Node.js](https://nodejs.org/zh-cn/download) 22.12 或更新版本（含 npm）。从仓库首页选择 **Code → Download ZIP**，完整解压，在 `onejelly-desktop` 目录打开 PowerShell。
+
+```powershell
+npm.cmd ci
+npm.cmd run test:unit
+npm.cmd run test:room
+npm.cmd run build
+```
+
+- `ci` 按锁文件安装依赖。首次安装和打包要联网，构建完成后可以离线玩。
+- `test:unit` 检查存档、显示器边界和桥接。`test:room` 会在隔离窗口中测试网页版和桌宠房间，所以要保留上一级的 `index.html`。
+- 不打包也可以在安装依赖后用 `npm.cmd start` 启动。修改代码后先退出正在运行的实例，再启动或打包。
+- `build` 生成 `dist\OneJelly.exe`。如果只需调试解包目录，可用 `npm.cmd run build:dir`。
 
 ## 玩家使用说明
 
-1. 双击 `OneJelly.exe` 即可离线运行（免安装，支持中文路径与空格路径，无需安装 Node.js 或 Electron）。
+1. 双击自己构建的 `dist\OneJelly.exe` 即可运行。单独运行桌宠无需安装 Node.js 或 Electron。
 2. **外出到桌面**：
    - 在房间内按 `D` 键，或把小冻拖出房间外空白区域 / 窗口边缘后松手。
    - 出门条件与原版一致：处于 `live` 阶段，未生病、未在锅上受热、未拒碰、未躲藏、无弹窗且尚未外出。
@@ -27,29 +43,8 @@
   `%APPDATA%\OneJelly\save\room.json.bak`
 - 桌面版使用固定的用户存档目录，在同一 Windows 账户下移动或升级 `OneJelly.exe` 后仍能读取原有进度。
 - 写入采用串行化临时文件 + `fsync` + 原子替换；如遇到存档损坏、缺少 `layout` 或 `hue` 越界（0–15），程序会保留原文件并弹出恢复提示，不会直接覆盖为新存档。
-- **关于浏览器旧档**：本桌面版采用独立本地文件存档，**未自动读取或导入浏览器 `localStorage`（`dew.home.room` / `dew.home.first`）旧档**，也不会访问浏览器个人配置；原浏览器 HTML 版及其进度保持原样可用。
+- 网页版进度保存在浏览器里，与桌宠版相互独立。
 
-## 本地 MCP 扩展接口（默认关闭）
+## 可选的 MCP Server（默认关闭）
 
-如需后续接入外部 MCP Server（状态查询、桌宠/房间互动、喂食照顾、信件读写），可通过 `--mcp-bridge` 参数按需启用仅限 `127.0.0.1` + 随机 Bearer Token 保护的本地 HTTP/IPC 桥接接口，详见 [docs/MCP-BRIDGE.md](./docs/MCP-BRIDGE.md)。普通双击运行不会监听任何端口。
-
-## 开发者构建命令
-
-环境要求：Windows 10/11 x64、Node.js 20+（含 npm）。
-
-```powershell
-# 1. 安装依赖（已包含 package-lock.json）
-npm ci
-
-# 2. 验证存档、显示器边界和扩展接口，并在隔离窗口中测试两个房间页面
-npm run test:unit
-npm run test:room
-
-# 3. 本地开发模式运行
-npm start
-
-# 4. 打包单文件便携版 dist\OneJelly.exe
-npm run build
-```
-
-打包产物位于 `dist\OneJelly.exe`。
+[接入 Claude Desktop、Claude Code 或 Google Antigravity](./docs/MCP-BRIDGE.md) 后，可以查询小冻的状态、喂食、操作房间和收发信件。MCP Server 位于 `mcp-server`，有自己的依赖和测试，由客户端按需启动。普通桌宠的构建和运行都不依赖它。

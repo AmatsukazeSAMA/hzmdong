@@ -1,80 +1,115 @@
-# OneJelly 本地 MCP 扩展桥接接口（v1）
+# 用 MCP 连接一颗小冻
 
-为方便后续接入外部 **MCP Server**（如 Claude Desktop、Cursor、Antigravity 或直播间 AI 互动脚本），OneJelly 桌面端内置了**默认关闭、按需启用**的本地 HTTP/IPC 扩展桥接接口。
+支持本地 stdio 的客户端可以让小冻外出、开灯、启动番茄钟或读取回信。普通玩家可以跳过本页。桌宠默认不启动桥接，网页版不支持这些工具。
 
-## 安全与隐私设计
+## 1. 安装可选组件
 
-- **默认关闭**：普通玩家直接双击 `OneJelly.exe` 时不会监听任何端口，不产生任何额外网络暴露。
-- **仅限本机回环**：启用后严格仅绑定 `127.0.0.1`，拒绝非本地 `Host` 及浏览器跨域 `Origin` 请求。
-- **每次启动随机 Bearer Token**：所有 `/v1/*` 接口必须携带 `Authorization: Bearer <token>`；应用启动时将连接信息写入 `%APPDATA%\OneJelly\bridge.json`，退出时自动清理。
-- **白名单动作**：仅暴露受控的游戏内高阶动作，不暴露任意代码执行、文件系统读写或系统命令。
-
-## 如何启用
-
-通过命令行参数或环境变量启动 `OneJelly.exe`：
+按[桌宠构建教程](../README.md)完成打包。下文命令都在 Windows PowerShell 的 `onejelly-desktop` 目录执行。安装一次即可。
 
 ```powershell
-# 使用默认端口 18765 与自动生成的随机 Token
-.\OneJelly.exe --mcp-bridge
-
-# 指定端口与自定义 Token
-.\OneJelly.exe --mcp-bridge --mcp-port=18765 --mcp-token=your-local-secret
+npm.cmd --prefix .\mcp-server ci --ignore-scripts
+npm.cmd --prefix .\mcp-server test
 ```
 
-或设置环境变量：
-- `ONEJELLY_MCP_BRIDGE=1`
-- `ONEJELLY_MCP_PORT=18765`（可选，默认 `18765`）
-- `ONEJELLY_MCP_TOKEN=...`（可选，默认自动生成 64 位随机十六进制串）
+## 2. 启动桌宠
 
-启用后，外部 MCP Server 可读取 `%APPDATA%\OneJelly\bridge.json` 自动发现端口与 Token：
+先彻底退出已打开的桌宠，再运行下面的命令。只打开第二个实例会把原窗口带到前台，启动参数不会生效。
 
-```json
-{
-  "protocol": "onejelly-mcp-bridge/v1",
-  "host": "127.0.0.1",
-  "port": 18765,
-  "token": "<64-hex-token>",
-  "pid": 12345,
-  "version": "2.12.7"
-}
+```powershell
+.\dist\OneJelly.exe --mcp-bridge --mcp-port=0
 ```
 
-## API 端点一览
+保留桌宠窗口。端口 `0` 表示自动分配本机端口。日后想恢复普通模式，退出后双击 EXE 即可。
 
-所有 `/v1/*` 请求需带请求头：`Authorization: Bearer <token>`。
+## 3. 选择客户端
+
+客户端会自行启动 Node.js 服务。保留源码目录及其依赖，移动目录后重新生成配置。不要把 HTTP 桥接地址填进 MCP 服务器的 URL 栏。
+
+### Claude Desktop 和 Google Antigravity
+
+```powershell
+node .\mcp-server\config.js
+```
+
+这条命令会在终端输出带绝对路径的 JSON。已有其他服务器时，只把 `onejelly` 这一项合并到现有的 `mcpServers` 中。
+
+| 客户端 | 配置位置 |
+|---|---|
+| [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers) | 打开 Settings → Developer → Edit Config，合并到 `claude_desktop_config.json`，保存并完全退出后重启 Claude。 |
+| [Google Antigravity](https://antigravity.google/docs/mcp/) | 在 Plugins → Installed → MCP Servers 选择 Copy Config File Path，打开对应的 `mcp_config.json` 并合并配置。保存后刷新或重启服务器。 |
+| Antigravity IDE | 在 Agent 侧栏选择 … → MCP Servers → Manage MCP Servers → View raw config。应用和 IDE 使用同一份全局配置时只需添加一次。 |
+
+使用 Antigravity CLI 时，将相同配置合并到 `%USERPROFILE%\.gemini\config\mcp_config.json`。用 `agy mcp list` 检查 `onejelly` 是否已启用，再在会话中打开 `/mcp` 查看工具。
+
+### Claude Code
+
+在希望启用工具的项目中注册。下面的示例将服务注册到当前桌宠项目的本地配置。
+
+```powershell
+$nodeExe = (Get-Command node.exe).Source
+$server = (Resolve-Path .\mcp-server\server.js).Path
+claude mcp add --transport stdio --scope local onejelly -- $nodeExe $server
+claude mcp get onejelly
+```
+
+切换项目时若也要使用，可将注册命令中的 `--scope local` 换为 `--scope user`。详见 [Claude Code MCP 文档](https://code.claude.com/docs/en/mcp)。
+
+### Codex CLI
+
+```powershell
+$nodeExe = (Get-Command node.exe).Source
+$server = (Resolve-Path .\mcp-server\server.js).Path
+codex mcp add onejelly --env "APPDATA=$env:APPDATA" -- $nodeExe $server
+codex mcp list
+```
+
+详见 [Codex MCP 文档](https://developers.openai.com/codex/mcp)。
+
+## 4. 验证连接
+
+先对客户端说「调用 onejelly_state，告诉我小冻叫什么、上次什么时候吃饭，先别改动游戏」。再试「打开台灯，启动番茄钟」，观察房间里的变化。
+
+- 能列出工具但出现 `bridge-unavailable` 时，确认桌宠已按第 2 步启动，并且客户端和桌宠使用同一个 Windows 账户。
+- `bridge-request-failed` 表示未收到有效结果。先查询当前状态，避免重复投信或切换开关。
+- `pet-unavailable` 或 `cannot-travel` 表示当前游戏状态不满足操作条件。先查询 `stage`、`away`、`canTravel` 和 `pet`。
+- 如果客户端找不到服务，确认 Node.js 版本至少为 22.12，重新运行第 1 步的测试并检查配置里的两个绝对路径。
+
+## 19 个 MCP 工具
+
+所有工具名都以 `onejelly_` 开头。下表省略此前缀。前两个工具只查询状态。其余操作直接作用于当前游戏，客户端索要授权时请核对动作。
+
+| 工具 | 用途和参数 |
+|---|---|
+| `state` | 查看小冻、房间和番茄钟。进食和饮水记录是毫秒时间戳，0 表示暂无记录。 |
+| `letters` | 查看未读数和可读回信，不签收。 |
+| `desk_open`、`desk_recall` | 申请外出或召回。外出后可再查状态确认。 |
+| `pet_pat`、`pet_nap`、`pet_wake` | 轻拍、哄睡、叫醒。 |
+| `pet_feed` | 传入 `item`，例如 `tomato`、`water`。可选食物见工具参数列表。生鸡蛋 `egg` 会令小冻生病。 |
+| `pet_bath` | 用 `start` 控制花洒，省略时切换。小冻在浴缸里才能洗到。 |
+| `pet_activity` | `kind` 可选 `read`、`toy`、`draw`。 |
+| `pomodoro_start`、`pomodoro_stop`、`pomodoro_toggle` | 开始、停止、切换番茄钟。 |
+| `room_set_lamp`、`room_set_music` | 用布尔值 `on` 控制台灯和音乐。 |
+| `room_set_blind`、`room_next_picture` | `closed` 为真时合上百叶窗。切换挂画无需参数。 |
+| `letter_write` | 每日只能投信一次。可选的 `text` 只用于生成笔迹，最多 200 个 UTF-16 码元。 |
+| `letter_read_next` | 签收下一封回信，返回正文并从未读队列中移除。 |
+
+## 桥接 API（供脚本开发者使用）
+
+客户端通过标准输入输出与 [MCP Server](../mcp-server/server.js) 通信。服务每次调用都重新读取 `%APPDATA%\OneJelly\bridge.json`，通过 `127.0.0.1` 上的 HTTP 桥接请求游戏执行动作。重启游戏可以更换端口和令牌，无需重新注册工具。
+
+仅指定 `--mcp-bridge` 时使用端口 `18765`，也可用 `--mcp-port` 指定端口。环境变量 `ONEJELLY_MCP_BRIDGE=1`、`ONEJELLY_MCP_PORT` 和 `ONEJELLY_MCP_TOKEN` 分别控制启用、端口和令牌。默认每次启动生成随机令牌，正常退出时清除连接文件。
+
+所有 `/v1/*` 请求都要带上 `Authorization: Bearer <token>` 请求头。动作名使用桥接 API 的写法，例如 MCP 工具 `onejelly_room_set_lamp` 对应 `room.setLamp`。完整列表可从 `/v1/capabilities` 查询。
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
 | `/health` | `GET` | 存活探测（无需认证，返回版本号与协议标识） |
-| `/v1/capabilities` | `GET` | 返回全部受支持端点与动作清单（可直接映射为 MCP Tools） |
-| `/v1/state` | `GET` | 查询小冻状态（名字/性别/颜色/年龄/饥饿与饮水时间/脏污/生病/外出状态/番茄钟剩余秒数/房间设备状态） |
+| `/v1/capabilities` | `GET` | 返回全部受支持端点与动作清单 |
+| `/v1/state` | `GET` | 查询小冻状态（名字/性别/颜色/年龄/进食与饮水时间/脏污/生病/外出状态/番茄钟剩余秒数/房间设备状态） |
 | `/v1/letters` | `GET` | 查询信件状态（未读数、发件队列数、今日是否已写信、当前可读回信文本） |
 | `/v1/action` | `POST` | 执行白名单互动动作，请求体 `{ "action": "<name>", "params": { ... } }` |
 
-## 支持的动作清单（`POST /v1/action`）
-
-### 1. 基础互动控制
-- `desk.open`：若满足出门条件，将小冻送到透明桌宠窗口
-- `desk.recall`：召回小冻回到房间
-- `pet.pat`：在房间内轻拍/和小冻打招呼
-- `pomodoro.toggle` / `pomodoro.start` / `pomodoro.stop`：切换、启动或停止 25+5 分钟番茄钟
-- `room.setLamp`：`{ "on": true | false }` 开关台灯
-- `room.setMusic`：`{ "on": true | false }` 开关背景音乐
-- `room.setBlind`：`{ "closed": true | false }` 开关百叶窗
-- `room.nextPicture`：切换墙上挂画
-
-### 2. 喂食与照顾
-- `pet.feed`：`{ "item": "tomato" | "carrot" | "squash" | "toast" | "apple" | "pear" | "milk" | "juice" | "water" | "egg" | ... }` 喂食或喂水
-- `pet.bath`：`{ "start": true | false }`（不传则切换）洗澡/开关花洒
-- `pet.nap`：哄小冻小睡（进入真实计时小睡，醒来后可触发回信）
-- `pet.wake`：唤醒小冻
-- `pet.activity`：`{ "kind": "read" | "toy" | "draw" }` 引导小冻看书、玩球或画画
-
-### 3. 信件互动
-- `letter.write`：`{ "text": "可选文字种子" }` 投递今日小纸条进入回信队列（每日一次，沿用原版小睡回信机制）
-- `letter.readNext`：读取并签收下一封已到达的回信，返回回信正文
-
-## 调用示例（PowerShell）
+### 直接调用桥接（PowerShell）
 
 ```powershell
 $cfg = Get-Content "$env:APPDATA\OneJelly\bridge.json" -Raw | ConvertFrom-Json
@@ -83,11 +118,10 @@ $headers = @{ Authorization = "Bearer $($cfg.token)" }
 # 查询状态
 Invoke-RestMethod "http://127.0.0.1:$($cfg.port)/v1/state" -Headers $headers
 
-# 发送桌宠外出
-Invoke-RestMethod "http://127.0.0.1:$($cfg.port)/v1/action" -Method Post -Headers $headers `
-  -ContentType 'application/json' -Body '{"action":"desk.open"}'
+# 查询可用动作
+Invoke-RestMethod "http://127.0.0.1:$($cfg.port)/v1/capabilities" -Headers $headers
 
-# 喂一个番茄
+# 小冻在房间里时喂一个番茄
 Invoke-RestMethod "http://127.0.0.1:$($cfg.port)/v1/action" -Method Post -Headers $headers `
   -ContentType 'application/json' -Body '{"action":"pet.feed","params":{"item":"tomato"}}'
 ```
