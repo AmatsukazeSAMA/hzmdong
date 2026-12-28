@@ -9,6 +9,7 @@
   "scripts": {
     "start": "electron .",
     "test:unit": "node --test test/saveStore.test.js test/displayBounds.test.js test/bridgeServer.test.js",
+    "test:room": "electron test/room.js",
     "build": "electron-builder --win portable --x64",
     "build:dir": "electron-builder --win --x64 --dir"
   },

@@ -41,8 +41,9 @@
 # 1. 安装依赖（已包含 package-lock.json）
 npm ci
 
-# 2. 运行单元测试（存档与多屏/DPI 边界逻辑）
+# 2. 验证存档、显示器边界和扩展接口，并在隔离窗口中测试两个房间页面
 npm run test:unit
+npm run test:room
 
 # 3. 本地开发模式运行
 npm start

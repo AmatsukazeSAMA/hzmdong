@@ -11,10 +11,10 @@
 ### Windows 桌面透明桌宠版（免安装）
 1. 前往本仓库 [Releases](https://github.com/AmatsukazeSAMA/hzmdong/releases/latest) 下载 `OneJelly.exe`。
 2. 双击即可离线运行，无需安装 Node.js 或任何附加文件，支持中文及带空格路径。
-3. 本版本由 GitHub Actions 在云端干净环境自动构建；因未配置商业代码签名证书，首次运行若弹出 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+3. 仓库提供 GitHub Actions 构建流程。由于程序未签名，首次运行若弹出 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
 
 ### 浏览器网页版
-根目录 [index.html](./index.html) 为原版 2.12.7 网页版，可直接用现代浏览器打开游玩。
+根目录 [index.html](./index.html) 基于 2.12.7，可直接用现代浏览器打开。网页和桌宠版均缓存静态场景和光照结果，拖动时会优先刷新画面。
 
 ## 桌宠操作说明
 
@@ -48,6 +48,7 @@ Electron 版已预留仅限本机回环（`127.0.0.1`）+ 随机 Bearer Token �
 cd onejelly-desktop
 npm ci
 npm run test:unit
+npm run test:room
 npm start
 npm run build
 ```
