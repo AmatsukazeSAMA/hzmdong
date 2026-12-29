@@ -626,7 +626,17 @@ function drawFrame(ms) {
 
   if (!readySent && petTripId > 0) {
     readySent = true;
-    requestAnimationFrame(() => window.oneJellyPet.notifyReady(petTripId));
+    // A hidden macOS panel can stop getting animation frames. The complete
+    // bitmap and its hit mask are ready, so don't deadlock waiting for show.
+    let notified = false;
+    const present = () => {
+      if (notified) return;
+      notified = true;
+      clearTimeout(fallback);
+      window.oneJellyPet.notifyReady(petTripId);
+    };
+    const fallback = setTimeout(present, 200);
+    requestAnimationFrame(() => requestAnimationFrame(present));
   }
 }
 
@@ -639,9 +649,10 @@ window.oneJellyPet.onState((payload) => {
   if (badge && petState.generation !== badge.generation) {
     hideTag();
   }
+  // Paint on the state message, before the window is made visible. The first
+  // draw schedules the animation loop. Subsequent state updates reuse it.
+  if (!readySent && petTripId > 0) drawFrame(performance.now());
 });
-
-requestAnimationFrame(drawFrame);
 </script>
 </body>
 </html>

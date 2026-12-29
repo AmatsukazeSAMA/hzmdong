@@ -1,7 +1,9 @@
 'use strict';
 
 // Run both standalone renderers in isolated Chromium sessions without the native save bridge.
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, ipcMain } = require('electron');
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -102,6 +104,39 @@ function checkRoom() {
   return document.title;
 }
 
+// Reproduce a hidden panel with no display callbacks. The room can open the
+// pet even when the OS hasn't started delivering requestAnimationFrame yet.
+async function checkPetFirstPaint() {
+  const win = new BrowserWindow({
+    show: false, width: 220, height: 220, frame: false, transparent: true,
+    webPreferences: {
+      sandbox: true, contextIsolation: true, backgroundThrottling: false,
+      preload: path.resolve(__dirname, '../src/preload/petPreload.js')
+    }
+  });
+  const wc = win.webContents;
+  const js = code => wc.executeJavaScript(code);
+  try {
+    await win.loadFile(path.resolve(__dirname, '../src/renderer/pet.html'));
+    await js('window.requestAnimationFrame = () => 0; true');
+    const options = { signal: AbortSignal.timeout(4000) };
+    const signals = Promise.all([once(ipcMain, 'pet:mask', options), once(ipcMain, 'pet:ready', options)]);
+    wc.send('pet:state', { tripId: 42, state: { hue: 2, dirt: 0, name: '桃冻' } });
+    const [[maskEvent, mask], [readyEvent, { tripId }]] = await signals;
+    assert.equal(readyEvent.sender, wc);
+    assert.equal(maskEvent.sender, wc);
+    assert.equal(tripId, 42);
+    assert.equal(mask.length, Math.ceil(110 * 110 / 8));
+    assert.equal(mask[0], 0);
+    const center = 68 * 110 + 55;
+    assert.ok(mask[center >> 3] & (1 << (center & 7)));
+    assert.equal(await js('ctx.getImageData(55, 68, 1, 1).data[3]'), 255);
+    console.log('PASS hidden pet first paint and hit mask without animation callbacks');
+  } finally {
+    win.destroy();
+  }
+}
+
 async function run() {
   for (const file of ['../../index.html', '../src/renderer/room.html']) {
     const win = new BrowserWindow({
@@ -116,6 +151,7 @@ async function run() {
       win.destroy();
     }
   }
+  await checkPetFirstPaint();
 }
 app.on('window-all-closed', () => {});
 app.whenReady().then(run).then(() => app.exit(0)).catch(error => {

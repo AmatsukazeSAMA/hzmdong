@@ -42,6 +42,7 @@ let roomWindow = null;
 let roomPainted = false;
 let firstPaintTimer = null;
 let roomHidden = false;
+let roomMinimized = false;
 let tray = null;
 let petWindow = null;
 let saveStore = null;
@@ -220,6 +221,7 @@ function updateTrayMenu() {
 
 function minimizeToTray() {
   if (!roomWindow || roomWindow.isDestroyed() || isQuitting) return;
+  roomMinimized = true;
   setRoomHidden(true);
   if (!isMac && process.platform !== 'win32') return;
   try {
@@ -239,14 +241,19 @@ function minimizeToTray() {
   }
 }
 
+function roomRestored() {
+  roomMinimized = false;
+  setRoomHidden(isMac && app.isHidden());
+  removeTray();
+}
+
 function restoreAndFocusRoom() {
   if (isQuitting || !roomPainted || !roomWindow || roomWindow.isDestroyed()) return;
   if (isMac && app.isHidden()) app.show();
-  setRoomHidden(false);
   if (roomWindow.isMinimized()) roomWindow.restore();
   if (isMac || !roomWindow.isVisible()) roomWindow.show();
   roomWindow.focus();
-  removeTray();
+  roomRestored();
 }
 
 function lockDownWebContents(wc) {
@@ -310,10 +317,7 @@ function createRoomWindow() {
   }
   lockDownWebContents(roomWindow.webContents);
   roomWindow.on('minimize', minimizeToTray);
-  roomWindow.on('restore', () => {
-    setRoomHidden(false);
-    removeTray();
-  });
+  roomWindow.on('restore', roomRestored);
 
   roomWindow.on('close', (event) => {
     if (isQuitting) return;
@@ -518,6 +522,12 @@ function startBackgroundTimers() {
   if (!heartbeatTimer) {
     heartbeatTimer = setInterval(() => {
       if (isQuitting || !roomWindow || roomWindow.isDestroyed()) return;
+      // AppKit can change isMinimized() without delivering the matching
+      // minimize/restore event. Reconcile on the existing one-second tick.
+      if (isMac && roomWindow.isMinimized() !== roomMinimized) {
+        if (roomMinimized) roomRestored();
+        else minimizeToTray();
+      }
       if (petWindow || roomHidden) {
         sendToRoom('room:tick', { now: Date.now(), petActive: Boolean(petWindow && petReady) });
       }

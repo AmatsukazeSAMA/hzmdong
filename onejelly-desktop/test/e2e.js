@@ -360,17 +360,31 @@ async function runTests() {
       assert.equal(dGuards.blockedByCommand, true, 'Command+D must not summon the pet');
       record('Drag-out from room, D-key recall from pet, and D-key input guards', true);
 
-      // 20 consecutive round trips via D key
+      // 20 consecutive round trips via D key. Report the renderer state on
+      // failure so a rejected key can be distinguished from a stalled panel.
+      async function expectTrip(open, index) {
+        try {
+          await room.waitEval(open ? "away === 'electron'" : '!away && !pendingTrip', 6500);
+        } catch (cause) {
+          const state = await room.eval(`({
+            away, nextTripId, pending: pendingTrip?.tripId, activeDeskTripId,
+            canTravel: canTravel(), panel, dragging: !!drag, pinch: !!pinch, composing,
+            appAway, failed: room.deskFailedUntil > performance.now()
+          })`);
+          const count = (await fetchTargets(port)).filter(t => t.url.includes('pet.html')).length;
+          throw new Error(`Trip ${index + 1} ${open ? 'open' : 'close'} failed (${count} panels): ${JSON.stringify(state)}`, { cause });
+        }
+      }
       for (let i = 0; i < 20; i++) {
         await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
         await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
-        await room.eval(`new Promise((r, j) => { const s = Date.now(); const id = setInterval(() => { if (away === 'electron') { clearInterval(id); r(true); } else if (Date.now() - s > 6000) { clearInterval(id); j(new Error('open timeout at ' + ${i})); } }, 30); })`);
+        await expectTrip(true, i);
         const targetsOpen = await fetchTargets(port);
         assert.equal(targetsOpen.filter((t) => t.url.includes('pet.html')).length, 1, `Exactly 1 pet window on trip ${i + 1}`);
 
         await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
         await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
-        await room.eval(`new Promise((r, j) => { const s = Date.now(); const id = setInterval(() => { if (!away && !pendingTrip) { clearInterval(id); r(true); } else if (Date.now() - s > 6000) { clearInterval(id); j(new Error('close timeout at ' + ${i})); } }, 30); })`);
+        await expectTrip(false, i);
         await waitForNoTarget(port, (t) => t.url.includes('pet.html'));
       }
       record('20 consecutive round trips (no duplicates or residual windows)', true);

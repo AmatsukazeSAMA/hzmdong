@@ -1,8 +1,29 @@
-# OneJelly — Electron Desktop Pet for Windows
+# OneJelly — Electron Desktop Pet
 
-这里是 Windows x64 桌宠的源码目录。要先了解玩法和按键，请看[仓库首页](../README.md)。本页说明编译、验证、声音处理和存档恢复。
+本分支提供 Windows x64 和 macOS（Apple Silicon / Intel）桌宠。要先了解玩法和按键，请看[仓库首页](../README.md)。本页说明编译、验证、声音处理和存档恢复。
 
-## 从源码运行
+## macOS
+
+准备 [Node.js](https://nodejs.org/zh-cn/download) 24 LTS 和带 macOS 14.2 或更高版本 SDK 的 Xcode 命令行工具。下载整个仓库，在 `onejelly-desktop` 目录打开终端。没有命令行工具时先执行一次 `xcode-select --install`，按系统提示安装。
+
+```sh
+node -p process.arch
+npm ci
+npm run build:dir
+open dist/mac*/OneJelly.app
+```
+
+- `arm64` 对应 Apple Silicon，`x64` 对应 Intel。默认使用当前 Node 的架构生成应用。声音分析器包含这两种架构。
+- 只想试玩可以运行 `npm start`。如果缺少编译工具，源码模式会跳过声音分析器，其他玩法可以继续。打包时要求编译成功。
+- `npm run build` 会在 `dist` 下额外生成 DMG。应用使用本机临时签名，没有 Developer ID 签名和 Apple 公证，适合本机测试。构建不会发布到 GitHub。
+
+### 系统声音
+
+macOS 14.2 起可使用 [Core Audio Tap](https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps)。首次按 **D** 让小冻出门时，按系统提示允许录制系统音频即可。拖出桌宠、通过 MCP 呼出、权限被拒或系统版本较低时，桌宠仍可独立活动。
+
+如需调整，在「系统设置 → 隐私与安全 → [录屏与系统录音](https://support.apple.com/zh-cn/guide/mac-help/mchld6aa7d23/mac)」中检查 OneJelly 的仅录音权限。应用仍在运行时可按 **R** 重试，若系统要求重新打开则先退出。用 `npm start` 时，[系统可能把权限归给启动它的终端或 IDE](https://www.electronjs.org/docs/latest/api/desktop-capturer#macos-versions-142-or-higher)，建议从访达打开自己构建的应用。
+
+## Windows
 
 使用 Windows 10 / 11 x64、[Node.js](https://nodejs.org/zh-cn/download) 22.12 或以上版本和 npm，建议使用 Node.js 24 LTS。解压整个仓库，在 `onejelly-desktop` 目录打开 PowerShell。
 
@@ -15,7 +36,7 @@ npm.cmd start
 
 `npm.cmd ci` 按锁文件安装依赖。启动和打包前，构建脚本会调用 Windows 的 .NET Framework 4 C# 编译器，把声音分析器生成到 `out\audio\OneJellyAudio.exe`。无需额外安装 Python 或 Node 原生编译工具。
 
-## 生成便携版
+### 生成便携版
 
 先退出运行中的桌宠。只想收起窗口时使用最小化，完全退出可关闭主窗口或从托盘菜单选择「退出」。
 
@@ -32,40 +53,50 @@ npm.cmd run build
 
 ## 测试范围
 
+以下命令在 macOS 终端中把 `npm.cmd` 换成 `npm` 即可。单元测试会跳过另一平台的专用音频测试。
+
 | 命令 | 验证内容 |
 | --- | --- |
 | `npm.cmd run test:unit` | 存档保护、多屏边界、桥接、音频进程、频段计算和律动动作。使用内存里的信号，不播放声音。 |
 | `npm.cmd run test:room` | 在隔离窗口中对照根目录 HTML，随后用真实预加载脚本和临时存档模拟拖动、取消、双指缩放、冰箱取物、画本越界和重新打开房间。 |
-| `npm.cmd run test:desktop` | 在 Windows 打开临时窗口，验证慢读档、托盘、外出和召回。声音输入使用模拟频段。 |
+| `npm.cmd run test:desktop` | 打开临时窗口，验证慢读档、最小化、菜单栏或托盘、外出和召回。声音输入使用模拟频段。 |
 | `node test/e2e.js` | 用本地 Electron 完整测试孵化、养成、桌宠交接、番茄钟、单实例和坏档恢复。 |
 | `node test/e2e.js dist/OneJelly.exe` | 用实际便携文件重复完整流程。请在可交互的 Windows 桌面上运行。 |
 
-完整测试使用临时用户目录，并在本机临时开启调试端口。它会执行真实的 D 键外出流程，启动并关闭本机声音分析器。测试不会读写玩家的正式存档。
+完整测试使用临时用户目录和本机调试端口。macOS 上可在构建后执行 `node test/e2e.js dist/mac*/OneJelly.app`。端到端测试在 Mac 上关闭真实声音捕获，避免弹出授权请求。
+
+[测试工作流](../.github/workflows/test-macos.yml) 只响应 `test/macos-electron` 分支推送。在两类 Mac 上分别校验 CPU 架构、编译原生声音分析器、挂载 DMG、验证应用签名，再从带空格和中文的独立目录运行游戏与可选 MCP 测试。Windows 同步回归。工作流只留存三天的游戏窗口截图。
+
+建议另在真实桌面上确认三件事。
+
+1. 打开音频后按 D 授权，切换扬声器和耳机，再按 R 暂停或恢复。
+2. 从其他应用直接按住小冻拖动，点透明边角确认下方窗口收到点击。跨 Retina 和普通屏幕观察位置和边缘。
+3. 小屋最小化后切换桌面和全屏应用，检查桌宠、番茄钟和菜单栏恢复。按 ⌘Q，重新打开确认存档。
 
 ## 窗口和输入
 
-- 小屋先读取本地存档，再显示第一帧或恢复界面。最小化后收进系统托盘，房间暂停重画，时间和番茄钟继续推进。单击托盘图标只恢复小屋，双击小冻则同时召回桌宠。
+- 小屋先读取本地存档，再显示第一帧或恢复界面。最小化后房间暂停重画，时间和番茄钟继续推进。Mac 可用菜单栏「显示小屋」或程序坞恢复，Windows 可单击托盘图标。双击小冻则同时召回桌宠。
 - 桌宠为透明置顶窗口。只有小冻身体的像素响应鼠标，名字、计时器和周围透明区域均可穿透。按住后会保留这次操作，防止小冻跳动时丢失拖动。
 - 按 <kbd>Esc</kbd>、切到其他窗口或失去指针捕获会取消房间里的拖动。固定的书本可以点读。阳台画本可以移动，即使有画或正在作画也可以拖动。
 
 ## 声音如何驱动动作
 
 1. 只有在房间内按 <kbd>D</kbd>，且桌宠窗口已成功打开时，主进程才会启动声音分析器。拖出房间和使用 MCP 外出的桌宠不启用此功能。
-2. 分析器通过 [Windows WASAPI 回环](https://learn.microsoft.com/windows/win32/coreaudio/loopback-recording) 读取默认多媒体播放设备的混音，在内存中计算整体音量和三个频段的强度。它不读取麦克风或画面，不保存音频。
+2. 分析器通过 [Windows WASAPI 回环](https://learn.microsoft.com/windows/win32/coreaudio/loopback-recording) 或 macOS Core Audio Tap 读取默认播放设备的混音，在内存中计算整体音量和三个频段的强度。它不读取麦克风或画面，不保存音频。
 3. 进程管道只传递四个强度值。桌宠通过 `onAudioLevels` 接收 `{ bass, mid, high, level }`，结合最近的响度变化与节拍间隔决定弹跳、挤压、摇摆和表情。房间、存档和 MCP 均不接收这些强度值。
-4. 按 <kbd>R</kbd> 或使用托盘菜单可以暂停和恢复。选择会在本次运行期间保留。暂停、召回、桌宠窗口意外关闭和程序退出都会停止监听。声音停止时，小冻恢复日常动作。按住它时优先响应拖动和名牌操作。
+4. 按 <kbd>R</kbd> 或使用菜单栏、托盘菜单可以暂停和恢复。选择会在本次运行期间保留。暂停、召回、桌宠窗口意外关闭和程序退出都会停止监听。声音停止时，小冻恢复日常动作。按住它时优先响应拖动和名牌操作。
 
 ## 常见问题
 
 | 现象 | 处理方法 |
 | --- | --- |
 | 按 D 没反应 | 先完成取名，关闭弹窗，结束拖动和输入法组合，点一下房间空地。生病、在锅上受热、拒绝触摸或躲在冰箱里时不能外出。 |
-| 小冻在桌面上但不跟拍 | 如果是拖出去的，先召回，再按 D 呼出。确认播放器使用 Windows 默认输出，尝试按 R 恢复。切换设备后等待片刻，分析器会重新连接。 |
+| 小冻在桌面上但不跟拍 | 如果是拖出去的，先召回，再按 D 呼出。确认播放器使用系统默认输出，尝试按 R 恢复。切换设备后等待片刻，分析器会重新连接。 |
 | 找不到托盘图标 | 展开任务栏通知区域的隐藏图标，也可以再次运行同一程序来唤回小屋。 |
 | 提示找不到 C# 编译器 | 确认 Windows 的 .NET Framework 4.x 组件完整，检查 `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 或同级 `Framework` 下的对应文件。 |
 | 出现存档恢复提示 | 先用「打开存档文件夹」备份文件，再选「从上次有效备份恢复」或「重试读取」。只有决定重新养一只时才选「归档损坏文件并重新开始」。 |
 
-桌宠存档在 `%APPDATA%\OneJelly\save\room.json`，写入时保留最近一次有效文件 `room.json.bak`。网站、离线 HTML 和桌宠的进度不会自动合并。
+桌宠存档在 Windows 的 `%APPDATA%\OneJelly\save\room.json` 或 macOS 的 `~/Library/Application Support/OneJelly/save/room.json`。写入时保留最近一次有效文件 `room.json.bak`。网站、离线 HTML 和桌宠的进度不会自动合并。
 
 ## 可选的 MCP 服务
 
