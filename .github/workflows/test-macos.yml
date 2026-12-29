@@ -20,7 +20,7 @@ jobs:
       matrix:
         include:
           - name: Apple Silicon
-            os: xcode-27
+            os: macos-26
             arch: arm64
             cpu: arm64
           - name: Intel
