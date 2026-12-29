@@ -2,8 +2,9 @@
 
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, screen, session, shell, Menu, Tray } = require('electron');
-const { createMenuBarIcon, supportsAudioTap } = require('./mac');
+const { app, BrowserWindow, ipcMain, screen, session, shell, Menu } = require('electron');
+const { supportsAudioTap } = require('./mac');
+const roomTray = require('./roomTray');
 const { createAudioMonitor } = require('../audio/monitor');
 const { createSaveStore } = require('./saveStore');
 const { parseBridgeConfig, createBridgeServer } = require('./bridgeServer');
@@ -43,7 +44,6 @@ let roomPainted = false;
 let firstPaintTimer = null;
 let roomHidden = false;
 let roomMinimized = false;
-let tray = null;
 let petWindow = null;
 let saveStore = null;
 let bridgeServer = null;
@@ -204,19 +204,14 @@ function setRoomHidden(hidden) {
   sendToRoom('room:visibility', { hidden });
 }
 
-function removeTray() {
-  if (tray && !tray.isDestroyed()) tray.destroy();
-  tray = null;
-}
-
 function updateTrayMenu() {
-  if (!tray || tray.isDestroyed()) return;
-  const items = [{ label: '显示小屋', click: restoreAndFocusRoom }];
-  if (rhythmEligible && petReady) {
-    items.push({ label: '跟随系统声音律动', type: 'checkbox', checked: rhythmEnabled && !rhythmFailed, click: toggleRhythm });
-  }
-  items.push({ type: 'separator' }, { label: '退出', click: () => void gracefulQuit() });
-  tray.setContextMenu(Menu.buildFromTemplate(items));
+  roomTray.update({
+    restore: restoreAndFocusRoom,
+    quit: () => void gracefulQuit(),
+    toggleRhythm,
+    showRhythm: rhythmEligible && petReady,
+    following: rhythmEnabled && !rhythmFailed
+  });
 }
 
 function minimizeToTray() {
@@ -225,18 +220,13 @@ function minimizeToTray() {
   setRoomHidden(true);
   if (!isMac && process.platform !== 'win32') return;
   try {
-    if (!tray) {
-      tray = new Tray(isMac ? createMenuBarIcon() : iconPath('ico'));
-      tray.setToolTip(APP_NAME);
-      updateTrayMenu();
-      // On macOS the primary click opens the menu, including the audio toggle.
-      if (!isMac) tray.on('click', restoreAndFocusRoom);
-    }
+    roomTray.create(APP_NAME, iconPath('ico'), restoreAndFocusRoom);
+    updateTrayMenu();
     // macOS keeps the native minimized window available from the Dock.
     if (!isMac) roomWindow.hide();
   } catch (error) {
     console.warn('Could not create the OneJelly tray menu:', error.message);
-    removeTray();
+    roomTray.remove();
     // A missing shell icon should leave the normal taskbar minimize path intact.
   }
 }
@@ -244,7 +234,7 @@ function minimizeToTray() {
 function roomRestored() {
   roomMinimized = false;
   setRoomHidden(isMac && app.isHidden());
-  removeTray();
+  roomTray.remove();
 }
 
 function restoreAndFocusRoom() {
@@ -332,7 +322,7 @@ function createRoomWindow() {
   });
 
   roomWindow.on('closed', () => {
-    removeTray();
+    roomTray.remove();
     destroyPetWindow(true);
     roomWindow = null;
   });
@@ -620,7 +610,7 @@ async function gracefulQuit({ skipRenderer = false } = {}) {
   if (isQuitting) return;
   isQuitting = true;
   clearTimeout(firstPaintTimer);
-  removeTray();
+  roomTray.remove();
   stopBackgroundTimers();
   activeTripId = 0;
   destroyPetWindow(true);

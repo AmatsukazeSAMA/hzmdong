@@ -5472,8 +5472,19 @@ window.addEventListener('pageshow',e=>{if(!desktopApi&&e.persisted)syncHouse(ini
 window.addEventListener('resize',sizeGame);window.visualViewport?.addEventListener('resize',sizeGame)
 window.visualViewport?.addEventListener('scroll',sizeGame);
 document.addEventListener('keydown',ev=>{if(!gameStarted)return;if(ev.key==='Escape'){if(!panel&&!drag&&(miniKinds.includes(away)||pendingTrip)){backHome();return}cancelGesture();carry=null;if(panel==='fridge')tapFridge();else if(panel==='paper')leaveLetter();else if(panel!=='name')show('');if(zoom!==1)changeZoom(1,0,0)}})
+let roomPaintScheduled=false
 function notifyRoomPainted(){
- if(desktopApi)requestAnimationFrame(()=>requestAnimationFrame(()=>desktopApi.painted()))
+ if(!desktopApi||roomPaintScheduled)return
+ roomPaintScheduled=true
+ // This is called only after the save or recovery view has been drawn.
+ // Hidden macOS windows need a way to show even when frames are suspended.
+ let sent=false
+ const present=()=>{
+  if(sent)return
+  sent=true;clearTimeout(fallback);desktopApi.painted()
+ }
+ const fallback=setTimeout(present,200)
+ requestAnimationFrame(()=>requestAnimationFrame(present))
 }
 function startRoomGame(loadedState){
  g=house(loadedState||fresh())

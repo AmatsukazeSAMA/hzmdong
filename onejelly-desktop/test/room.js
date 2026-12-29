@@ -104,6 +104,45 @@ function checkRoom() {
   return document.title;
 }
 
+async function checkRoomFirstPaint(recovery) {
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      sandbox: true, contextIsolation: true, backgroundThrottling: false,
+      partition: 'room-paint-' + recovery,
+      preload: path.resolve(__dirname, '../src/preload/roomPreload.js')
+    }
+  });
+  const wc = win.webContents;
+  const js = code => wc.executeJavaScript(code);
+  const pending = Promise.withResolvers();
+  ipcMain.handle('save:load', () => pending.promise);
+  ipcMain.handle('save:write', () => ({ ok: true }));
+  let paints = 0;
+  const count = event => { if (event.sender === wc) paints++; };
+  ipcMain.on('room:painted', count);
+  try {
+    await win.loadFile(path.resolve(__dirname, '../src/renderer/room.html'));
+    await js('window.requestAnimationFrame = () => 0; true');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(paints, 0, 'No window before load finishes');
+    const paint = once(ipcMain, 'room:painted', { signal: AbortSignal.timeout(4000) });
+    pending.resolve(recovery ? { status: 'corrupt', hasBackup: true } : { status: 'first-run' });
+    const [event] = await paint;
+    assert.equal(event.sender, wc);
+    assert.equal(paints, 1);
+    assert.equal(await js('gameStarted'), !recovery);
+    assert.equal(await js('!document.getElementById("saveRecovery").hidden'), recovery);
+    if (!recovery) assert.equal(await js('context.getImageData(332,252,1,1).data[3]'), 255);
+    console.log('PASS hidden ' + (recovery ? 'recovery' : 'room') + ' after delayed save without animation callbacks');
+  } finally {
+    ipcMain.removeListener('room:painted', count);
+    ipcMain.removeHandler('save:load');
+    ipcMain.removeHandler('save:write');
+    win.destroy();
+  }
+}
+
 // Reproduce a hidden panel with no display callbacks. The room can open the
 // pet even when the OS hasn't started delivering requestAnimationFrame yet.
 async function checkPetFirstPaint() {
@@ -151,6 +190,8 @@ async function run() {
       win.destroy();
     }
   }
+  await checkRoomFirstPaint(false);
+  await checkRoomFirstPaint(true);
   await checkPetFirstPaint();
 }
 app.on('window-all-closed', () => {});

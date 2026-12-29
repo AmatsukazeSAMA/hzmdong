@@ -2,7 +2,8 @@
 
 // Integration test with the real main process, windows, preload IPC and system menu.
 // Delay disk access and inject level data so this test needs no live audio source.
-const { app, Menu, Tray, screen } = require('electron');
+const { app, Menu, screen } = require('electron');
+const roomTray = require('../src/main/roomTray');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -50,14 +51,7 @@ audio.createAudioMonitor = options => {
     stop() { listening = false; }
   };
 };
-let icon, menu;
-const setMenu = Tray.prototype.setContextMenu;
-Tray.prototype.setContextMenu = function (next) {
-  icon = this;
-  menu = next;
-  return setMenu.call(this, next);
-};
-
+let minimizedIcon;
 let room, pet, earlyShow = false, petShows = 0;
 const shown = new WeakSet();
 const events = [];
@@ -77,7 +71,8 @@ async function until(predicate, message) {
   }
   console.error('Desktop state', {
     roomVisible: visible(room), minimized: room?.isMinimized(), focused: room?.isFocused(),
-    menu: !!menu, tray: !!icon && !icon.isDestroyed(), petVisible: visible(pet),
+    menu: !!roomTray.menu, tray: !!roomTray.icon && !roomTray.icon.isDestroyed(),
+    petVisible: visible(pet), roomPaused: await js('appAway'),
     events: events.slice(-20)
   });
   throw new Error('Timed out: ' + message);
@@ -95,13 +90,16 @@ async function key(win, letter, modifiers = 0) {
 
 async function minimize() {
   room.minimize();
-  await until(() => icon && !icon.isDestroyed() &&
-    (isMac ? room.isMinimized() : !room.isVisible()), 'minimize to tray');
+  await until(() => isMac ? room.isMinimized() : !room.isVisible(), 'native minimization');
+  await until(() => roomTray.icon && !roomTray.icon.isDestroyed() && roomTray.menu, 'minimize to tray');
+  minimizedIcon = roomTray.icon;
   await until(() => js('appAway&&!frameRequest'), 'pause room');
 }
 
 async function restored() {
-  await until(() => visible(room) && icon.isDestroyed(), 'restore room');
+  await until(() => visible(room) && minimizedIcon.isDestroyed(), 'restore room');
+  assert.equal(roomTray.icon, null);
+  assert.equal(roomTray.menu, null);
   await until(() => js('!appAway&&frameRequest'), 'resume room');
 }
 
@@ -127,9 +125,9 @@ async function test() {
     assert.ok(Menu.getApplicationMenu().items.length > 0);
   }
   await minimize();
-  assert.deepEqual(menu.items.filter(i => i.label).map(i => i.label), ['显示小屋', '退出']);
-  if (isMac) menu.items[0].click();
-  else icon.emit('click');
+  assert.deepEqual(roomTray.menu.items.filter(i => i.label).map(i => i.label), ['显示小屋', '退出']);
+  if (isMac) roomTray.menu.items[0].click();
+  else minimizedIcon.emit('click');
   await restored();
   console.log('PASS delayed startup and tray restore');
 
@@ -174,7 +172,7 @@ async function test() {
   }
   await minimize();
   assert.equal(visible(pet), true);
-  const rhythmItem = () => menu.items.find(item => item.type === 'checkbox');
+  const rhythmItem = () => roomTray.menu.items.find(item => item.type === 'checkbox');
   if (hasAudio) {
     assert.equal(rhythmItem().checked, true);
     callbacks.onStatus('unavailable'); // The helper is still reconnecting.
@@ -219,7 +217,7 @@ async function test() {
   await until(() => !listening && js('!away'), 'external close');
   await minimize();
   console.log('PASS external close and tray quit');
-  menu.items.find(i => i.label === '退出').click();
+  roomTray.menu.items.find(i => i.label === '退出').click();
 }
 
 app.on('activate', () => events.push('activate'));
