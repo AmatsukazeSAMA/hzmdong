@@ -63,13 +63,24 @@ function visible(win) {
 }
 const js = code => room.webContents.executeJavaScript(code);
 const petJs = code => pet.webContents.executeJavaScript(code);
-async function until(predicate, message) {
-  const end = Date.now() + 8000;
-  while (Date.now() < end) {
-    if (await predicate()) return;
+async function until(predicate, message, timeout = 8000) {
+  // A Dock transition can keep AppKit inside its native animation loop.
+  // Check the actual state after a delayed wake before declaring a timeout.
+  const start = performance.now();
+  let attempts = 0;
+  for (;;) {
+    attempts++;
+    const ready = await predicate();
+    const elapsed = Math.round(performance.now() - start);
+    if (ready) {
+      if (elapsed >= 1000) console.log('WAIT', message, elapsed, 'ms, checks:', attempts);
+      return;
+    }
+    if (elapsed >= timeout) break;
     await sleep(20);
   }
   console.error('Desktop state', {
+    attempts, elapsed: Math.round(performance.now() - start),
     roomVisible: visible(room), minimized: room?.isMinimized(), focused: room?.isFocused(),
     menu: !!roomTray.menu, tray: !!roomTray.icon && !roomTray.icon.isDestroyed(),
     petVisible: visible(pet), roomPaused: await js('appAway'),
@@ -88,19 +99,23 @@ async function key(win, letter, modifiers = 0) {
   }
 }
 
+const transitionTimeout = isMac ? 30000 : 8000;
+
 async function minimize() {
+  const start = performance.now();
   room.minimize();
-  await until(() => isMac ? room.isMinimized() : !room.isVisible(), 'native minimization');
-  await until(() => roomTray.icon && !roomTray.icon.isDestroyed() && roomTray.menu, 'minimize to tray');
+  await until(() => isMac ? room.isMinimized() : !room.isVisible(), 'native minimization', transitionTimeout);
+  await until(() => roomTray.icon && !roomTray.icon.isDestroyed() && roomTray.menu, 'minimize to tray', transitionTimeout);
   minimizedIcon = roomTray.icon;
-  await until(() => js('appAway&&!frameRequest'), 'pause room');
+  await until(() => js('appAway&&!frameRequest'), 'pause room', transitionTimeout);
+  if (isMac) console.log('Mac minimize + menu', Math.round(performance.now() - start), 'ms');
 }
 
 async function restored() {
-  await until(() => visible(room) && minimizedIcon.isDestroyed(), 'restore room');
+  await until(() => visible(room) && minimizedIcon.isDestroyed(), 'restore room', transitionTimeout);
   assert.equal(roomTray.icon, null);
   assert.equal(roomTray.menu, null);
-  await until(() => js('!appAway&&frameRequest'), 'resume room');
+  await until(() => js('!appAway&&frameRequest'), 'resume room', transitionTimeout);
 }
 
 async function test() {
@@ -236,7 +251,7 @@ app.on('browser-window-created', (_, win) => {
     win.on('show', () => { petShows++; });
   }
 });
-setTimeout(() => app.exit(2), 45000).unref();
+setTimeout(() => app.exit(2), isMac ? 180000 : 45000).unref();
 require('../src/main/index');
 app.whenReady().then(test).catch(error => {
   console.error(error);
