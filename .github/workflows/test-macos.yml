@@ -86,13 +86,15 @@ jobs:
           helper="$app/Contents/Resources/audio/OneJellyAudio"
           test -x "$helper"
           plutil -extract NSAudioCaptureUsageDescription raw "$app/Contents/Info.plist"
-          for file in "$app/Contents/MacOS/OneJelly" "$helper"; do
-            file "$file"
-            lipo "$file" -verify_arch ${{ matrix.cpu }}
+          main="$app/Contents/MacOS/OneJelly"
+          file "$main" "$helper"
+          lipo "$main" -verify_arch ${{ matrix.cpu }}
+          # Xcode 27's lipo treats a second architecture as another input file.
+          for arch in arm64 x86_64; do
+            lipo "$helper" -verify_arch "$arch"
           done
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --verify --strict --verbose=2 "$helper"
-          lipo "$helper" -verify_arch arm64 x86_64
           # No --listen argument: exercise the real loader without opening a tap.
           status=0
           "$helper" || status=$?
