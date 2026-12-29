@@ -2,7 +2,8 @@
 
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, screen, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session, shell, Menu, Tray } = require('electron');
+const { createAudioMonitor } = require('../audio/monitor');
 const { createSaveStore } = require('./saveStore');
 const { parseBridgeConfig, createBridgeServer } = require('./bridgeServer');
 const {
@@ -10,8 +11,7 @@ const {
   PET_WIN_H,
   computeOpenBounds,
   computeDragBounds,
-  clampDragEndBounds,
-  ensureWindowOnDisplays
+  alignPetBounds
 } = require('./displayBounds');
 
 const APP_ID = 'com.onejelly.desktop';
@@ -35,6 +35,10 @@ if (!singleInstanceLock) {
 }
 
 let roomWindow = null;
+let roomPainted = false;
+let firstPaintTimer = null;
+let roomHidden = false;
+let tray = null;
 let petWindow = null;
 let saveStore = null;
 let bridgeServer = null;
@@ -46,6 +50,7 @@ const PET_MASK_H = 110;
 const PET_MASK_BYTES = Math.ceil((PET_MASK_W * PET_MASK_H) / 8);
 
 let activeTripId = 0;
+let petPainted = false;
 let petReady = false;
 let petIgnoringMouse = true;
 let intentionalPetClose = false;
@@ -53,6 +58,53 @@ let openTimer = null;
 let dragAnchor = null;
 let latestPetState = null;
 let petHitMask = null;
+let rhythmEligible = false;
+let rhythmEnabled = true;
+let silent = false;
+
+// Only a confirmed D-key trip can listen. Never put audio into room state,
+// saves or the optional bridge. The helper sends four band levels only.
+const monitor = createAudioMonitor({
+  executable: path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '../../out'),
+    'audio', 'OneJellyAudio.exe'),
+  onLevels(levels) {
+    if (!rhythmEligible || !rhythmEnabled || !petReady || isQuitting) return;
+    const quiet = levels.level < 0.0005;
+    if (!quiet || !silent) sendToPet('rhythm:levels', levels);
+    silent = quiet;
+  },
+  onStatus(status) {
+    if (rhythmEligible && rhythmEnabled && petReady && !isQuitting) notifyRhythm(status);
+  }
+});
+
+function notifyRhythm(status) {
+  const state = { tripId: activeTripId, status };
+  sendToPet('rhythm:status', state);
+}
+
+function applyRhythm() {
+  silent = false;
+  if (rhythmEnabled) {
+    monitor.start();
+  } else {
+    monitor.stop();
+    notifyRhythm('off');
+  }
+}
+
+function toggleRhythm() {
+  if (!rhythmEligible || !petReady || isQuitting) return;
+  rhythmEnabled = !rhythmEnabled;
+  applyRhythm();
+  updateTrayMenu();
+}
+
+function endRhythm() {
+  rhythmEligible = false;
+  monitor.stop();
+  updateTrayMenu();
+}
 
 let heartbeatTimer = null;
 let cursorGuardTimer = null;
@@ -112,8 +164,10 @@ function sendToPet(channel, payload) {
 }
 
 function destroyPetWindow(intentional = true) {
+  endRhythm();
   clearOpenTimer();
   dragAnchor = null;
+  petPainted = false;
   petReady = false;
   petIgnoringMouse = true;
   petHitMask = null;
@@ -131,11 +185,53 @@ function destroyPetWindow(intentional = true) {
   intentionalPetClose = false;
 }
 
+function setRoomHidden(hidden) {
+  if (roomHidden === hidden) return;
+  roomHidden = hidden;
+  sendToRoom('room:visibility', { hidden });
+}
+
+function removeTray() {
+  if (tray && !tray.isDestroyed()) tray.destroy();
+  tray = null;
+}
+
+function updateTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  const items = [{ label: '显示小屋', click: restoreAndFocusRoom }];
+  if (rhythmEligible && petReady) {
+    items.push({ label: '跟随系统声音律动', type: 'checkbox', checked: rhythmEnabled, click: toggleRhythm });
+  }
+  items.push({ type: 'separator' }, { label: '退出', click: () => void gracefulQuit() });
+  tray.setContextMenu(Menu.buildFromTemplate(items));
+}
+
+function minimizeToTray() {
+  if (!roomWindow || roomWindow.isDestroyed() || isQuitting) return;
+  setRoomHidden(true);
+  if (process.platform !== 'win32') return;
+  try {
+    if (!tray) {
+      tray = new Tray(iconPath('ico'));
+      tray.setToolTip(APP_NAME);
+      updateTrayMenu();
+      tray.on('click', restoreAndFocusRoom);
+    }
+    // Hide only after there is a working way back from the notification area.
+    roomWindow.hide();
+  } catch {
+    removeTray();
+    // A missing shell icon should leave the normal taskbar minimize path intact.
+  }
+}
+
 function restoreAndFocusRoom() {
-  if (!roomWindow || roomWindow.isDestroyed()) return;
+  if (isQuitting || !roomPainted || !roomWindow || roomWindow.isDestroyed()) return;
+  setRoomHidden(false);
   if (roomWindow.isMinimized()) roomWindow.restore();
   if (!roomWindow.isVisible()) roomWindow.show();
   roomWindow.focus();
+  removeTray();
 }
 
 function lockDownWebContents(wc) {
@@ -155,6 +251,12 @@ function setupOfflineRequestFilter() {
       url.startsWith('devtools://');
     callback({ cancel: !allowed });
   });
+}
+
+// A failed renderer cannot acknowledge a save. Flush any completed writes,
+// then release the single-instance lock instead of leaving a hidden process.
+function roomFailed() {
+  if (!isQuitting) void gracefulQuit({ skipRenderer: true });
 }
 
 function createRoomWindow() {
@@ -180,13 +282,12 @@ function createRoomWindow() {
     }
   });
 
-  roomWindow.setMenuBarVisibility(false);
+  roomWindow.removeMenu();
   lockDownWebContents(roomWindow.webContents);
-
-  roomWindow.once('ready-to-show', () => {
-    if (roomWindow && !roomWindow.isDestroyed()) {
-      roomWindow.show();
-    }
+  roomWindow.on('minimize', minimizeToTray);
+  roomWindow.on('restore', () => {
+    setRoomHidden(false);
+    removeTray();
   });
 
   roomWindow.on('close', (event) => {
@@ -195,15 +296,28 @@ function createRoomWindow() {
     void gracefulQuit();
   });
 
+  roomWindow.webContents.on('render-process-gone', roomFailed);
+  roomWindow.webContents.on('preload-error', roomFailed);
+  roomWindow.webContents.on('did-fail-load', (_e, _code, _message, _url, mainFrame) => {
+    if (mainFrame) roomFailed();
+  });
+
   roomWindow.on('closed', () => {
+    removeTray();
     destroyPetWindow(true);
     roomWindow = null;
   });
 
-  roomWindow.loadFile(path.join(__dirname, '..', 'renderer', 'room.html'));
+  firstPaintTimer = setTimeout(roomFailed, 30000);
+  roomWindow.loadFile(path.join(__dirname, '..', 'renderer', 'room.html')).catch(roomFailed);
 }
 
-function openPetWindow({ tripId, fromDrag, state }) {
+function screenPoint(value) {
+  if (!Number.isFinite(value?.x) || !Number.isFinite(value?.y)) return null;
+  return { x: Math.round(value.x), y: Math.round(value.y) };
+}
+
+function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
   const sanitized = sanitizePetState(state);
   if (!Number.isInteger(tripId) || tripId <= 0 || !sanitized) {
     return { ok: false, error: 'invalid-params' };
@@ -228,20 +342,24 @@ function openPetWindow({ tripId, fromDrag, state }) {
 
   const displays = screen.getAllDisplays();
   const primaryDisplay = screen.getPrimaryDisplay();
-  const anchorPoint = fromDrag ? screen.getCursorScreenPoint() : null;
+  const release = fromDrag && screenPoint(anchor);
+  const content = roomWindow?.getContentBounds();
+  const anchorPoint = release && content
+    ? { x: content.x + release.x, y: content.y + release.y }
+    : fromDrag ? screen.getCursorScreenPoint() : null;
   const roomBounds =
     roomWindow && !roomWindow.isDestroyed() && !roomWindow.isMinimized()
       ? roomWindow.getBounds()
       : null;
 
-  const initialBounds = computeOpenBounds({
+  const initialBounds = alignPetBounds(computeOpenBounds({
     anchorPoint,
     roomBounds,
     displays,
     primaryDisplay,
     width: PET_WIN_W,
     height: PET_WIN_H
-  });
+  }), displays, primaryDisplay);
 
   let created;
   try {
@@ -281,13 +399,14 @@ function openPetWindow({ tripId, fromDrag, state }) {
   }
 
   petWindow = created;
+  rhythmEligible = process.platform === 'win32' && fromKey === true && !fromDrag;
   created.removeMenu();
   created.setAlwaysOnTop(true, 'floating');
   lockDownWebContents(created.webContents);
 
   const handleFailure = (reason) => {
     if (petWindow !== created || activeTripId !== tripId) return;
-    const wasReady = petReady;
+    const wasReady = petPainted;
     activeTripId = 0;
     destroyPetWindow(true);
     if (wasReady) {
@@ -318,9 +437,11 @@ function openPetWindow({ tripId, fromDrag, state }) {
     const wasIntentional = intentionalPetClose;
     const closedTripId = activeTripId;
     if (petWindow === created) {
+      endRhythm();
       clearOpenTimer();
       petWindow = null;
       dragAnchor = null;
+      petPainted = false;
       petReady = false;
       petIgnoringMouse = true;
       activeTripId = 0;
@@ -369,7 +490,6 @@ function startBackgroundTimers() {
   if (!heartbeatTimer) {
     heartbeatTimer = setInterval(() => {
       if (isQuitting || !roomWindow || roomWindow.isDestroyed()) return;
-      const roomHidden = roomWindow.isMinimized() || !roomWindow.isVisible();
       if (petWindow || roomHidden) {
         sendToRoom('room:tick', { now: Date.now(), petActive: Boolean(petWindow && petReady) });
       }
@@ -404,11 +524,7 @@ function keepWindowsOnActiveDisplays() {
 
   if (petWindow && !petWindow.isDestroyed()) {
     const current = petWindow.getBounds();
-    const safe = ensureWindowOnDisplays(
-      { x: current.x, y: current.y, width: PET_WIN_W, height: PET_WIN_H },
-      displays,
-      primaryDisplay
-    );
+    const safe = alignPetBounds(current, displays, primaryDisplay);
     petWindow.setBounds(safe, false);
   }
 
@@ -437,6 +553,7 @@ function keepWindowsOnActiveDisplays() {
 }
 
 function dispatchBridgeToRoom(request) {
+  if (isQuitting) return Promise.resolve({ ok: false, error: 'app-quitting' });
   return new Promise((resolve, reject) => {
     if (!roomWindow || roomWindow.isDestroyed() || roomWindow.webContents.isDestroyed()) {
       resolve({ ok: false, error: 'room-unavailable' });
@@ -461,26 +578,22 @@ function dispatchBridgeToRoom(request) {
   });
 }
 
-async function gracefulQuit() {
+async function gracefulQuit({ skipRenderer = false } = {}) {
   if (isQuitting) return;
   isQuitting = true;
+  clearTimeout(firstPaintTimer);
+  removeTray();
   stopBackgroundTimers();
+  activeTripId = 0;
+  destroyPetWindow(true);
   for (const { resolve } of pendingBridgeReqs.values()) {
     resolve({ ok: false, error: 'app-quitting' });
   }
   pendingBridgeReqs.clear();
-  if (bridgeServer) {
-    try {
-      await bridgeServer.stop();
-    } catch {
-      // Ignore bridge shutdown errors.
-    }
-    bridgeServer = null;
-  }
-  activeTripId = 0;
-  destroyPetWindow(true);
+  const stoppingBridge = bridgeServer?.stop().catch(() => {});
+  bridgeServer = null;
 
-  if (roomWindow && !roomWindow.isDestroyed() && !roomWindow.webContents.isDestroyed()) {
+  if (!skipRenderer && roomWindow && !roomWindow.isDestroyed() && !roomWindow.webContents.isDestroyed()) {
     await new Promise((resolve) => {
       quitReadyResolve = resolve;
       const timer = setTimeout(() => {
@@ -500,9 +613,7 @@ async function gracefulQuit() {
     });
   }
 
-  if (saveStore) {
-    await saveStore.flush();
-  }
+  await Promise.all([stoppingBridge, saveStore?.flush()]);
 
   if (roomWindow && !roomWindow.isDestroyed()) {
     roomWindow.destroy();
@@ -512,6 +623,14 @@ async function gracefulQuit() {
 }
 
 function registerIpc() {
+  // ready-to-show can precede the asynchronous load of the room or recovery screen.
+  ipcMain.on('room:painted', (event) => {
+    if (isQuitting || !isFromRoom(event) || roomPainted) return;
+    clearTimeout(firstPaintTimer);
+    roomPainted = true;
+    roomWindow.show();
+  });
+
   // Room save channels
   ipcMain.handle('save:load', async (event) => {
     if (!isFromRoom(event)) throw new Error('Unauthorized sender');
@@ -543,10 +662,13 @@ function registerIpc() {
   // Desk handoff channels (room -> main)
   ipcMain.handle('desk:open', (event, payload) => {
     if (!isFromRoom(event)) throw new Error('Unauthorized sender');
+    if (isQuitting) return { ok: false, error: 'app-quitting' };
     if (!payload || typeof payload !== 'object') return { ok: false, error: 'invalid-payload' };
     return openPetWindow({
       tripId: payload.tripId,
       fromDrag: Boolean(payload.fromDrag),
+      fromKey: payload.fromKey === true,
+      anchor: payload.anchor,
       state: payload.state
     });
   });
@@ -597,37 +719,31 @@ function registerIpc() {
 
   // Pet channels (pet -> main)
   ipcMain.on('pet:ready', (event, payload) => {
-    if (!isFromPet(event)) return;
-    const tripId = payload?.tripId;
-    if (!Number.isInteger(tripId) || tripId !== activeTripId || petReady) {
-      return;
-    }
+    if (!isFromPet(event) || petPainted || !activeTripId || payload?.tripId !== activeTripId) return;
+    petPainted = true;
+    // Let the room recheck the current trip before the transparent window is visible.
+    sendToRoom('desk:ready', { tripId: activeTripId });
+  });
+
+  ipcMain.on('desk:present', (event, payload) => {
+    if (isQuitting || !isFromRoom(event) || !petPainted || petReady || !activeTripId ||
+        payload?.tripId !== activeTripId || !petWindow || petWindow.isDestroyed()) return;
     clearOpenTimer();
     petReady = true;
-
-    const displays = screen.getAllDisplays();
-    const primaryDisplay = screen.getPrimaryDisplay();
-    const safeBounds = ensureWindowOnDisplays(
-      { ...petWindow.getBounds(), width: PET_WIN_W, height: PET_WIN_H },
-      displays,
-      primaryDisplay
-    );
-    petWindow.setBounds(safeBounds, false);
+    const bounds = petWindow.getBounds();
+    const safe = alignPetBounds(bounds, screen.getAllDisplays(), screen.getPrimaryDisplay());
+    petWindow.setBounds(safe, false);
+    petIgnoringMouse = !isCursorOverPetSilhouette(screen.getCursorScreenPoint(), safe);
+    petWindow.setIgnoreMouseEvents(petIgnoringMouse, petIgnoringMouse ? { forward: true } : undefined);
     petWindow.showInactive();
-    petWindow.setAlwaysOnTop(true, 'floating');
-    petIgnoringMouse = true;
-    petWindow.setIgnoreMouseEvents(true, { forward: true });
-    setImmediate(() => {
-      if (petWindow && !petWindow.isDestroyed() && petReady && petIgnoringMouse && !dragAnchor) {
-        try {
-          petWindow.setIgnoreMouseEvents(true, { forward: true });
-        } catch {
-          // Ignore transient errors.
-        }
-      }
-    });
+    if (rhythmEligible) {
+      applyRhythm();
+      updateTrayMenu();
+    }
+  });
 
-    sendToRoom('desk:ready', { tripId });
+  ipcMain.on('rhythm:toggle', event => {
+    if (isFromRoom(event) || isFromPet(event)) toggleRhythm();
   });
 
   ipcMain.on('pet:mask', (event, packed) => {
@@ -644,43 +760,47 @@ function registerIpc() {
     applyPetMouseIgnore(Boolean(payload?.ignore));
   });
 
-  ipcMain.on('pet:drag-start', (event) => {
-    if (!isFromPet(event) || !petReady) return;
-    petIgnoringMouse = false;
-    try {
-      petWindow.setIgnoreMouseEvents(false);
-    } catch {
-      // Ignore.
-    }
+  ipcMain.on('pet:drag-start', (event, point) => {
+    if (!isFromPet(event) || !petReady || dragAnchor) return;
+    // Protect pointer capture as soon as the button goes down, even at a moving edge.
+    applyPetMouseIgnore(false);
     dragAnchor = {
-      cursor: screen.getCursorScreenPoint(),
-      bounds: petWindow.getBounds()
+      cursor: screenPoint(point) || screen.getCursorScreenPoint(),
+      bounds: petWindow.getBounds(),
+      moved: false
     };
   });
 
-  ipcMain.on('pet:drag-move', (event) => {
-    if (!isFromPet(event) || !petReady || !dragAnchor) return;
-    const next = computeDragBounds({
-      anchorCursor: dragAnchor.cursor,
-      anchorBounds: dragAnchor.bounds,
-      currentCursor: screen.getCursorScreenPoint(),
-      width: PET_WIN_W,
-      height: PET_WIN_H
-    });
-    petWindow.setBounds(next, false);
+  function movePet(point, release) {
+    const cursor = screenPoint(point);
+    const current = petWindow.getBounds();
+    let next = current;
+    if (cursor) {
+      dragAnchor.moved = true;
+      next = computeDragBounds({
+        anchorCursor: dragAnchor.cursor,
+        anchorBounds: dragAnchor.bounds,
+        currentCursor: cursor
+      });
+    }
+    if (!dragAnchor.moved) return;
+    const safe = alignPetBounds(next, screen.getAllDisplays(), screen.getPrimaryDisplay(), release);
+    if (current.x !== safe.x || current.y !== safe.y || current.width !== safe.width || current.height !== safe.height) {
+      petWindow.setBounds(safe, false);
+    }
+  }
+
+  ipcMain.on('pet:drag-move', (event, point) => {
+    if (isFromPet(event) && petReady && dragAnchor) movePet(point, false);
   });
 
-  ipcMain.on('pet:drag-end', (event) => {
-    if (!isFromPet(event)) return;
-    if (!dragAnchor) return;
-    dragAnchor = null;
-    if (!petWindow || petWindow.isDestroyed()) return;
-    const clamped = clampDragEndBounds(
-      { ...petWindow.getBounds(), width: PET_WIN_W, height: PET_WIN_H },
-      screen.getAllDisplays(),
-      screen.getPrimaryDisplay()
-    );
-    petWindow.setBounds(clamped, false);
+  ipcMain.on('pet:drag-end', (event, point) => {
+    if (!isFromPet(event) || !dragAnchor) return;
+    try {
+      movePet(point, true);
+    } finally {
+      dragAnchor = null;
+    }
   });
 
   ipcMain.on('pet:recall', (event) => {

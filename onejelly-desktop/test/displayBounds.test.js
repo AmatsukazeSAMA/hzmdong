@@ -9,6 +9,7 @@ const {
   PET_ANCHOR_Y,
   computeOpenBounds,
   computeDragBounds,
+  alignPetBounds,
   clampDragEndBounds,
   ensureWindowOnDisplays
 } = require('../src/main/displayBounds');
@@ -109,4 +110,20 @@ test('ensureWindowOnDisplays recovers pet when secondary monitor is unplugged', 
   const recovered2 = ensureWindowOnDisplays(onRight, [primary100], primary100);
   assert.equal(recovered2.x, 1920 - PET_WIN_W);
   assert.equal(recovered2.y, 0);
+});
+
+test('alignPetBounds keeps both edges on physical pixels without size drift', () => {
+  for (const display of [primary100, leftNegative125, right150]) {
+    const area = display.workArea;
+    for (let x = 0; x < 100; x++) {
+      const requested = { x: area.x + x, y: area.y + x + 1, width: 223, height: 224 };
+      const b = alignPetBounds(requested, [display], display);
+      assert.equal(b.width, PET_WIN_W);
+      assert.equal(b.height, PET_WIN_H);
+      assert.ok(Number.isInteger((b.x - display.bounds.x) * display.scaleFactor));
+      assert.ok(Number.isInteger((b.y - display.bounds.y) * display.scaleFactor));
+      assert.ok(Math.abs(b.x - requested.x) <= 2 && Math.abs(b.y - requested.y) <= 2);
+      assert.deepEqual(alignPetBounds(b, [display], display), b);
+    }
+  }
 });

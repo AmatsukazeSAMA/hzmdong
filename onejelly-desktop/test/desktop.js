@@ -1,0 +1,178 @@
+'use strict';
+
+// Integration test with the real main process, windows, preload IPC and Windows tray.
+// Delay disk access and inject level data so this test needs no live audio source.
+const { app, Tray, screen } = require('electron');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const saves = require('../src/main/saveStore');
+const audio = require('../src/audio/monitor');
+
+if (process.platform !== 'win32') {
+  console.log('Desktop tray tests require Windows.');
+  process.exit(0);
+}
+
+app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'jelly-desktop-')));
+app.commandLine.appendSwitch('mute-audio');
+delete process.env.ONEJELLY_MCP_BRIDGE;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const makeStore = saves.createSaveStore;
+let loaded = false;
+saves.createSaveStore = dir => {
+  const store = makeStore(dir);
+  const load = store.load;
+  store.load = async () => {
+    await sleep(400);
+    const result = await load();
+    loaded = true;
+    return result;
+  };
+  return store;
+};
+
+let starts = 0, listening = false, callbacks;
+audio.createAudioMonitor = options => {
+  callbacks = options;
+  return {
+    start() {
+      starts++;
+      listening = true;
+      callbacks.onStatus('listening');
+    },
+    stop() { listening = false; }
+  };
+};
+let icon, menu;
+const setMenu = Tray.prototype.setContextMenu;
+Tray.prototype.setContextMenu = function (next) {
+  icon = this;
+  menu = next;
+  return setMenu.call(this, next);
+};
+
+let room, pet, earlyShow = false, petShows = 0;
+const js = code => room.webContents.executeJavaScript(code);
+const petJs = code => pet.webContents.executeJavaScript(code);
+async function until(predicate, message) {
+  const end = Date.now() + 8000;
+  while (Date.now() < end) {
+    if (await predicate()) return;
+    await sleep(20);
+  }
+  throw new Error('Timed out: ' + message);
+}
+
+async function key(win, letter) {
+  const debug = win.webContents.debugger;
+  if (!debug.isAttached()) debug.attach('1.3');
+  for (const type of ['keyDown', 'keyUp']) {
+    if (!win.isDestroyed()) await debug.sendCommand('Input.dispatchKeyEvent', {
+      type, key: letter, code: 'Key' + letter.toUpperCase()
+    });
+  }
+}
+
+async function minimize() {
+  room.minimize();
+  await until(() => icon && !icon.isDestroyed() && !room.isVisible(), 'minimize to tray');
+  await until(() => js('appAway&&!frameRequest'), 'pause room');
+}
+
+async function restored() {
+  await until(() => room.isVisible() && !room.isMinimized() && icon.isDestroyed(), 'restore room');
+  await until(() => js('!appAway&&frameRequest'), 'resume room');
+}
+
+async function test() {
+  await until(() => room?.isVisible(), 'first room paint');
+  assert.equal(earlyShow, false, 'window was visible during save load');
+  assert.equal(await js('gameStarted && context.getImageData(332,252,1,1).data[3]===255'), true);
+  assert.equal(await js("typeof deskHint"), 'undefined');
+  await js(`g=fresh(); g.stage='name'; g.name='桃冻'; g.gender=0; g.music=false;
+    arrive(g,Date.now()); settle('rug',true); pet.untilWake=Date.now()+3600000;
+    pet.nextAct=pet.nextTalk=t+3600000; redraw()`);
+  await minimize();
+  assert.deepEqual(menu.items.filter(i => i.label).map(i => i.label), ['显示小屋', '退出']);
+  icon.emit('click');
+  await restored();
+  console.log('PASS delayed startup and tray restore');
+
+  // Never reveal a pet window after a panel supersedes a pending request.
+  await js('takeOutside(); show("calendar")');
+  await until(() => pet?.isDestroyed(), 'cancel before first paint');
+  assert.equal(petShows, 0);
+  await js('show("")');
+
+  for (const opts of ['{fromDrag:true,anchor:{x:42,y:76}}', '{fromDrag:false}']) {
+    await js('takeOutside(' + opts + ')');
+    await until(() => !pet.isDestroyed() && pet.isVisible(), 'non-keyboard trip');
+    await key(room, 'r');
+    await sleep(50);
+    assert.equal(starts, 0, 'drag and bridge trips must not start the listener');
+    assert.equal(await petJs('rhythm===null'), true);
+    await key(room, 'd');
+    await until(() => pet.isDestroyed(), 'non-keyboard recall');
+  }
+  await key(room, 'd');
+  await until(() => listening, 'D opens audio');
+  await until(() => petJs('!!rhythm'), 'pet received listener status');
+  callbacks.onLevels({ bass: .18, mid: .02, high: .003, level: .19 });
+  await until(() => petJs('rhythm.pose(performance.now())?.jump>2'), 'beat reaction');
+  await key(room, 'r');
+  await until(() => !listening && petJs('!rhythm'), 'room R stops audio');
+  await key(pet, 'r');
+  await until(() => listening, 'desk R restarts audio');
+  await minimize();
+  assert.equal(pet.isVisible(), true);
+  const rhythmItem = () => menu.items.find(item => item.type === 'checkbox');
+  assert.equal(rhythmItem().checked, true);
+  rhythmItem().click();
+  assert.equal(listening, false);
+  rhythmItem().click();
+  assert.equal(listening, true);
+  console.log('PASS D-only audio, room and pet toggles, and tray audio control');
+
+  // A move and a release in one event-loop turn must retain the entire delta.
+  await petJs(`window.pointer=(type,x,y)=>petCanvas.dispatchEvent(new PointerEvent(type,{
+    pointerId:42,button:0,clientX:110,clientY:136,screenX:x,screenY:y,bubbles:true
+  }));true`);
+  const display = screen.getDisplayMatching(pet.getBounds());
+  const b = pet.getBounds();
+  const dx = b.x > display.workArea.x + 120 ? -65 : 65;
+  await petJs('pointer("pointerdown",100,100);pointer("pointermove",110,100);pointer("pointerup",' + (100 + dx) + ',100)');
+  await until(() => Math.abs(pet.getBounds().x - b.x - dx) <= 2, 'final drag delta');
+  await petJs('pointer("pointerdown",100,100);pointer("pointermove",110,100);window.dispatchEvent(new Event("blur"))');
+  assert.equal(await petJs('pointerId===null&&!isDragging'), true);
+  assert.equal(await petJs('lastClickAt'), 0);
+  await petJs('window.oneJellyPet.recall()').catch(() => {});
+  await restored();
+  await until(() => pet.isDestroyed() && !listening && js('!away'), 'stop on recall');
+  console.log('PASS fast drag, blur, recall from tray and listener shutdown');
+
+  await key(room, 'd');
+  await until(() => listening, 'reopen');
+  pet.destroy();
+  await until(() => !listening && js('!away'), 'external close');
+  await minimize();
+  console.log('PASS external close and tray quit');
+  menu.items.find(i => i.label === '退出').click();
+}
+
+app.on('browser-window-created', (_, win) => {
+  if (!room) {
+    room = win;
+    room.once('show', () => { earlyShow = !loaded; });
+  } else {
+    pet = win;
+    win.on('show', () => { petShows++; });
+  }
+});
+setTimeout(() => app.exit(2), 45000).unref();
+require('../src/main/index');
+app.whenReady().then(test).catch(error => {
+  console.error(error);
+  app.exit(1);
+});

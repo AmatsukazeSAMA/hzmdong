@@ -290,6 +290,8 @@ function createBridgeServer({
     boundPort = 0;
     await new Promise((resolve) => {
       srv.close(() => resolve());
+      // A client still sending a request body must not keep the tray process alive.
+      srv.closeAllConnections();
     });
   }
 

@@ -1656,11 +1656,16 @@ function sketchpad(s){
  if(!active&&!subject){box(x-16,y-24,34,30,'91c9ae','467865',2);blossom(x,y-10,4,'fffae3');R(x+10,y-24,2,30,'efbf77')}
  for(let i=-11;i<=11;i+=5)box(x+i,y-27,2,6,'a68b6b','785d49',1)
  if(subject){
-  const rows=round(23*cap(s.canvas.progress)), save=[]
+  // A drag preview may straddle any edge. Never wrap a saved row into its neighbour.
+  const rows=round(23*cap(s.canvas.progress)),save=[]
   const from=round(x+ox-15),base=round(y+oy-18)
-  for(let j=rows;j<24;j++)save.push(pixels.slice((base+j)*W+from,(base+j)*W+from+31))
+  const left=max(0,from),right=min(W,from+31)
+  if(left<right)for(let j=max(0,base+rows);j<min(H,base+24);j++){
+   const start=j*W+left
+   save.push([start,pixels.slice(start,j*W+right)])
+  }
   miniArt(subject,x,y+2)
-  for(let j=rows;j<24;j++)pixels.set(save[j-rows],(base+j)*W+from)
+  for(const [start,row] of save)pixels.set(row,start)
  }
  if(!active)littlePencil(x-16,y+5,x-21,y-13)
 }
@@ -2416,11 +2421,18 @@ function artistSpot(){
  if(support('sketch')==='desk')return place('chair')
  if(['counter','top'].includes(support('sketch')))return [x+27,y+14]
  const s=x>332?-1:1
- for(const d of [s,-s]){
-  const a=x+d*39,b=y+5
+ const objects=placedKeys()
+ // Try the near sides first, then a seat above or below the occupied grip.
+ for(const dy of [5,-16,22,-33,36])for(const d of [s,-s]){
+  const a=x+d*(g.furn.sketch?39:37),b=y+dy
+  if(!clearOfDecor('pet',a,b,'floor')||(!g.layout.potted&&abs(a-146)<33&&abs(b-384)<31))continue
+  if(overlapsHomeBall('pet',a,b)||objects.some(k=>{
+   const [u,v]=pointOf(k)
+   return abs(a-u)<22+widthFor(k,zoneOf(k))&&abs(b-v)<(b>=v?35:23)
+  }))continue
   if(abs(a-232)*.5+abs(b-307)<141&&balconyClear('pet',a,b,16)&&!hiddenFloor(a,b,19)&&!inNest(a,b)&&b>=222)return [a,b]
  }
- return moveSpot('pet',x,y+21,{beside:true})?.slice(0,2)||[227,385]
+ return moveSpot('pet',x,y+21,{beside:true,floorOnly:true})?.slice(0,2)||[227,385]
 }
 // In addition to the floor footprint reserve the visible post, handrail
 // and upright silhouette in screen space. A plate and its topping travel together.
@@ -2699,11 +2711,24 @@ function atNewSpot(k,x,y,draw){
  const [a,b]=loc(k)
  around(round(x-a),round(y-b),draw)
 }
+// Preview the same seat and pencil direction that dropping a drawing pad
+// will select. Never move a real chair item or save anything during a preview.
+function previewArtist(p){
+ const original=g,artist=pet
+ try{
+  g={...original,furn:{...original.furn}}
+  relocateProp('sketch',p)
+  const [x,y]=place('draw')
+  pet={...artist,x,y,move:null,arc:0}
+  displayPet()
+ }finally{g=original;pet=artist}
+}
 function previewDecor(k,x,y,s){
  const p=k==='lamp'&&!stowed('radio')&&overPair(k,x,y)?null:candidate(k,x,y),[w,h]=foot[k]
  const [a,b]=p||(k==='lamp'&&pairClips([x,y],speakerAt())?loc(k):[round(x),round(y)])
  furnitureArt(k,a,b,s,t)
- atNewSpot(k,a,b,()=>{
+ if(k==='sketch'&&p&&occupied(k))previewArtist(p)
+ else atNewSpot(k,a,b,()=>{
   for(const q of placedKeys())if(linked(k,q))drawPlaced(q)
   if(occupied(k))displayPet()
  })
@@ -2781,6 +2806,7 @@ function dropDecor(k,x,y){
  if(attached){
   const pos=pet.at==='still'?place('bed'):place(pet.at)
   pet.move=null;pet.arc=0;[pet.x,pet.y]=pos
+  if(k==='sketch'&&support(k)==='desk')makeSpace('chair',pet.x,pet.y)
   if(ill(g,now))g.illPos=pos.slice(0,2)
  }
  save(g);sound('shut')
@@ -2792,7 +2818,7 @@ function place(k){
  if(k==='mat')return off('mat',101,349)
  if(k==='read'&&g.furn.rug)return off('rug',341,333)
  if(k==='garden'&&g.furn.porch)return off('porch',224,390)
- if(k==='draw'&&g.furn.sketch)return artistSpot()
+ if(k==='draw')return artistSpot()
  if(k==='chair'||k==='study')return seatCenter(g.chair)
  if(k==='toy'&&g.surfaces.ball==='desk')return place('chair')
  if(k==='toy'){const [x,y]=ballPos();return clampBall(x+(x>240?-30:30),y-1)}
@@ -3030,7 +3056,7 @@ function approachPlate(){
 }
 function routine(){
  playBall()
- if(!live()||away)return
+ if(!live()||away||pendingTrip?.fromDrag)return
  if(drag?.k==='pet'||drag?.moved&&isDecor(drag.k))return
  if(listening()){if(t>=pet.nextAct||now>=pet.listenUntil)finishListen();return}
  if(t>pet.nextBlink){pet.blink=t+145;pet.nextBlink=t+rand(2300,5050)}
@@ -3085,6 +3111,11 @@ function sizeGame(){
  centerY=h*.5;
  fit=min(w/(w<600?644:683),h/517);
  camera()
+ if(drag?.moved&&drag.pointer){
+  const [clientX,clientY]=drag.pointer
+  mouse=point({clientX,clientY})
+  inputPending=true
+ }
  // Assigning even the same canvas dimensions erases the current sky.
  const unit=max(1.06,fit),sw=max(1,round(w/unit)),sh=max(1,round(h/unit))
  if(sw!==sky.width||sh!==sky.height){
@@ -3148,11 +3179,14 @@ const peacePixels=[
  '.....odo.....',
  '......o......'
 ]
+function heartVisible(){
+ return room.heart&&!panel&&!away&&!pet.hidden&&!document.hidden&&!appAway
+}
 function peaceHeart(){
  const h=room.heart
  if(!h)return
  if(!live()||g.refuses||g.generation!==h.generation){room.heart=null;return}
- if(panel||away||pet.hidden||document.hidden||appAway)return
+ if(!heartVisible())return
  h.start??=t
  const a=cap((t-h.start)/2100)
  if(a>=1){room.heart=null;return}
@@ -3181,6 +3215,12 @@ function particles(){
  else star(x,y,max(1,p.size*(1-v)),p.size===2?'ffe78e':white)
  }
  peaceHeart()
+ if(room.deskFailedUntil>t&&!away&&!panel&&live()&&!pet.hidden){
+  const x=round(pet.x),y=round(pet.y)-50
+  box(x-8,y-5,17,14,'fff8d8','835a46',2)
+  R(x-7,y-4,15,3,'ef9f79')
+  ln(x-2,y+1,x+2,y+5,'c35647');ln(x+2,y+1,x-2,y+5,'c35647')
+ }
 }
 // Hold until the name bubble appears.
 const TAG_HOLD=5000, TAG_LINGER=3000
@@ -3272,14 +3312,13 @@ function followName(){
  const u=cap(s*.94,1.36,2.7)
  placeTag(nameTag,x,y,u,window.innerWidth,window.innerHeight,t,nameState)
 }
-function cancelNameGesture(){
- if(fromDish(drag?.k)){
-  fingers.delete(drag.id);drag=null;sky.style.cursor='default';room.mealAt=t+3000
- }
- if(drag?.forName&&!drag.moved){
-  fingers.delete(drag.id);drag=null;sky.style.cursor='default'
- }
- hideName()
+// All in-flight objects are still on their original supports until putDown.
+function cancelGesture(){
+ if(fromDish(drag?.k))room.mealAt=t+3000
+ const ids=[...fingers.keys()]
+ drag=null;dragMap=null;pinch=null;fingers.clear();previewKey=''
+ hideName();sky.style.cursor='default';inputPending=true
+ for(const id of ids)if(sky.hasPointerCapture(id))sky.releasePointerCapture(id)
 }
 function refusedTouch(){
  if(room.wet&&pet.at==='bath')wash(false);else runOff()
@@ -3304,7 +3343,7 @@ function displayPet(){
   if(g.rinsing&&room.tap){R(162,152,3,11,'9beaf3');R(162,153+floor(t/85)%7,1,3,white);if(v<.86)arc(164,163,9*(1-v),4*(1-v),t/170,t/170+3.7,white)}
   return
  }
- if(!live()||away||pet.hidden||(drag?.k==='pet'&&drag.moved))return;
+ if(!live()||away||pet.hidden||pendingTrip?.fromDrag||(drag?.k==='pet'&&drag.moved))return;
  let j=appearance(),x=round(pet.x),y=round(pet.y),jump=max(0,pet.jump-t);
  let Y=y-round(pet.move?pet.arc||0:0)-round(jump?abs(sin(jump*PI/405))*17:0),at=pet.at;
  const inSeat=petOnChair()
@@ -3460,11 +3499,16 @@ function boundsFree(k,x,y,sf,solid,keepAway=false){
  const w=widthFor(k,sf)
  if(keepAway&&live()&&!away&&!pet.hidden&&abs(pet.x-x)<w+21&&abs(pet.y-6-y)<23)return false
  for(const [a,b,r,h,q] of solid){
+  // Allow the knife's diagonal blade to be picked up past upright food.
+  if(q&&(q==='knife'||k==='knife')&&['counter','desk','top'].includes(sf)&&
+     zoneOf(q)===sf&&abs(x-a)<w+r&&abs(y-b)<22)return false
   if(sf==='desk'&&q){
    const distance=abs(x-a)
    if(q==='radio'&&distance<w+16&&abs(y-b)<(isDish(k)?15:23))return false
    if(distance<w+r&&(edible(k)||k==='glass'||edible(q)||q==='glass')&&abs(y-b)<24)return false
   }
+  // Leave the object's grip clear of a pet sitting in front of it.
+  if(sf==='floor'&&q&&k==='pet'&&abs(x-a)<22+r&&y>=b&&y-b<35)return false
   if(sf==='floor'&&q&&abs(x-a)<w+r&&abs(y-b)<(k==='potted'||q==='potted'?31:22))return false
   if(q==='knife'&&sf==='board'&&edible(k)&&knifeBesideBoard(a,b,zoneOf(q)))continue
   if(k==='knife'&&q&&edible(q)&&zoneOf(q)==='board'&&knifeBesideBoard(x,y,sf))continue
@@ -3545,6 +3589,10 @@ function balconyClear(k,x,y,r){
  }
  return true
 }
+function overlapsHomeBall(k,x,y){
+ if(k==='ball'||g.layout.ball||room.volley)return false
+ return abs(x-271)<widthFor(k,'floor')+8&&abs(y-406)<(k==='pet'?13:k==='potted'?31:22)
+}
 function moveSpot(k,x,y,options={}){
  if(fixedProps.includes(k)||k==='pillow')return null
  if(!options.beside&&rearGap(x,y))return besideNest(k)
@@ -3560,7 +3608,7 @@ function moveSpot(k,x,y,options={}){
  // Each candidate must fit on its support and leave the other objects reachable.
  function freeAt(a,b,sf,other){
   if((sf==='nest'||sf==='board')&&(edible(k)||isDish(k))&&!itemClear(k,a,b,widthFor(k,sf)))return false
-  return clearOfDecor(k,a,b,sf)&&boundsFree(k,a,b,sf,fixed,force||k==='knife'&&sf==='floor')&&(!other||boundsFree(k,a,b,sf,other))
+  return clearOfDecor(k,a,b,sf)&&boundsFree(k,a,b,sf,fixed,force||k!=='pet'&&sf==='floor')&&(!other||boundsFree(k,a,b,sf,other))
  }
  function find(sf,px,py,r,valid,other){
   // Search outwards in the two-to-one projection. No per-frame physics.
@@ -3678,7 +3726,7 @@ function moveSpot(k,x,y,options={}){
   if(!g.furn.sketch&&b>340&&abs(a-190)<r+14&&abs(b-378)<16)return false
   if(!g.furn.flowers&&b>340&&abs(a-301)<r+10&&abs(b-382)<14)return false
   if(b>340&&!g.layout.potted&&k!=='potted'&&abs(a-146)<r+10&&abs(b-382)<13)return false
-  if(k!=='ball'&&!g.layout.ball&&abs(a-271)<r+8&&abs(b-406)<(k==='pet'?13:9))return false
+  if(overlapsHomeBall(k,a,b))return false
   if(a>=132&&a<=244&&b+a*.5<357+r*.19&&b+a*.5>299&&b-a*.5<174+r*.32)return false
 
   if(a>206&&a<278&&b+a*.5<334+r*.4)return false
@@ -3897,6 +3945,11 @@ function actorLayer(s){
  }
 }
 function carriedLayer(s){
+ // Keep a dragged pet at the release point while the native window warms up.
+ if(pendingTrip?.fromDrag){
+  const [x,y]=pendingTrip.point
+  shadow(x,y+13,13,4);held('pet',x,y+4,1.2)
+ }
  if(drag?.k==='pet'&&drag.moved&&!dragMap)dragMap=world.slice()
  if(carry&&!drag?.moved){
   let [x,y]=carryPoint();shadow(x,y,16,5);held(carry,x,y-5+round(sin(t/310)*2),carry==='glass'||edible(carry)?1:1.2)}
@@ -3988,6 +4041,7 @@ function redraw(){
 function availableLetter(){return awake()&&g.letters.length>0&&g.letters[0].wake<=now}
 function show(p){
  const switching=p!==panel
+ if(p&&pendingTrip)backHome()
  if(switching)hideName()
  if(panel==='calendar'&&switching)room.cal=0
  panel=p;modeStart=t;skyLast=-5000;
@@ -4029,8 +4083,9 @@ for(let j=0;j<2;j++)$(j?'girl':'boy').onclick=()=>{g.gender=j;sound('plop');save
 form.onsubmit=ev=>{
  ev.preventDefault();if(composing||g.stage!=='name')return;
  let c=oneChar(given.value);if(!c){given.focus();return}if(g.gender==null){sound('tap');return}
- g.name=c+'冻';now=Date.now();arrive(g,now);show('');save(g);
- settle('rug',true);pet.untilWake=now+10*60000;pet.nextTalk=t+4200;happy(true,'name');sound('hop');flare(238,254)
+ g.name=c+'冻';now=Date.now();arrive(g,now)
+ settle('rug',true);pet.untilWake=now+10*60000;pet.nextTalk=t+4200;happy(true,'name')
+ show('');save(g);sound('hop');flare(238,254)
 }
 function carryPoint(){
  if(fromDish(carry))return pointOf(fromDish(carry))
@@ -4074,10 +4129,8 @@ function hit(x,y,ignore=false){
   const [bx,by]=ballPos()
   if(!stowed('ball')&&!lift('ball')&&near(bx,by-7-ballHeight(),13,13))return 'ball'
   if(g.angle>=2&&onChairRail(x,y))return 'chair'
-  if(live()&&!away&&!pet.hidden&&near(pet.x,pet.y-14-(pet.move?pet.arc||0:0),22,20)){
-   if(live()&&g.lastNote<calendarKey(now)&&room.drawer&&near(354,245,16,9)&&!listening())return 'paper'
-   return 'pet'
-  }
+  const overPet=live()&&!away&&!pet.hidden&&near(pet.x,pet.y-14-(pet.move?pet.arc||0:0),22,20)
+  if(overPet&&g.lastNote<calendarKey(now)&&room.drawer&&near(354,245,16,9)&&!listening())return 'paper'
   if(carry==='glass'&&inBasin(x,y)&&!g.tumbler.sink)return 'sink'
   if(!isHeld('glass')&&!g.tumbler.sink&&near(142,113,13,15))return 'glass'
   if(!isHeld('glass')&&g.tumbler.sink&&near(164,162,11,10))return 'glass'
@@ -4094,11 +4147,14 @@ function hit(x,y,ignore=false){
   }
   for(const k of keys){
    const [a,b]=g.layout[k]
+   // A wandering pet may stand behind an item. Follow the same contact order as actorLayer.
+   if(overPet&&(zoneOf(k)!=='floor'||b<=pet.y))continue
    if(k==='knife'){if(abs(x-a)<17&&abs(y-b+(x-a)*.43)<6)return k;continue}
    if(k==='pan'){if(near(a,b-4,17,13)||panGrip(x,y,a,b-3))return k;continue}
    const r=widthFor(k,zoneOf(k))
    if(near(a,b-8,r+2,edible(k)?13:16))return k
   }
+  if(overPet)return 'pet'
  }
  const furniture=decorHit(x,y,ignore)
  if(furniture)return furniture
@@ -4173,9 +4229,9 @@ function hit(x,y,ignore=false){
 const loose=['knife','radio','duck','ball','potted','cloth','coral'];
 const supplies=[...baskets,'fried','baked'];
 function movable(k){return k==='pillow'||isDecor(k)||loose.includes(k)||edible(k)||isDish(k)||['cup','tray','pet','glass','plate','puddle','paper','peek','letter'].includes(k)}
-function point(ev){
- let b=(panel?paperView:canvas).getBoundingClientRect()
- return panel?[round(464*(ev.clientX-b.left)/b.width),round(400*(ev.clientY-b.top)/b.height)]:[round(W*(ev.clientX-b.left)/b.width)-100,round(H*(ev.clientY-b.top)/b.height)-8]
+function point(ev,inPanel=!!panel){
+ let b=(inPanel?paperView:canvas).getBoundingClientRect()
+ return inPanel?[round(464*(ev.clientX-b.left)/b.width),round(400*(ev.clientY-b.top)/b.height)]:[round(W*(ev.clientX-b.left)/b.width)-100,round(H*(ev.clientY-b.top)/b.height)-8]
 }
 function hot(active){
  room.stove=active;
@@ -4635,7 +4691,7 @@ function press(k,x,y){
  if(g.tray&&!g.filled){pour();return}
  g.cup=!g.cup;sound('tap')
  }else if(k==='peek'){sound('plop');pet.blink=t+150}
- else if(shelfKeys.includes(k)&&g.stock[k]){tapFridge();carry=k;noticeMeal();save(g);sound('plop')}
+ else if(shelfKeys.includes(k)&&g.stock[k]){carry=k;noticeMeal();tapFridge();sound('plop');return}
  else if(k==='inside'&&g.tray&&y<158){g.tray=false;sound('tap')}
  save(g);return
  }
@@ -4794,14 +4850,18 @@ function gesture(){
  return {x:(a[0]+b[0])/2,y:(a[1]+b[1])/2,d:max(1,dist(...a,...b))}
 }
 function onDown(ev){
- if(!gameStarted||ev.button!==0||panel==='name')return
+ if(appAway||!gameStarted||ev.button!==0||panel==='name')return
+ if(pendingTrip)backHome()
  ev.preventDefault();t=performance.now();now=Date.now();check();beginSound()
  hideName()
- sky.setPointerCapture(ev.pointerId)
+ try{sky.setPointerCapture(ev.pointerId)}catch{return}
  fingers.set(ev.pointerId,[ev.clientX,ev.clientY])
  if(fingers.size>=2){
-  if(!panel){pinch=gesture();drag=null}
-  else if(drag?.forName)drag=null
+  if(!panel){
+   if(fromDish(drag?.k))room.mealAt=t+3000
+   pinch=gesture();drag=null;dragMap=null;previewKey=''
+   sky.style.cursor='default';inputPending=true
+  }else if(drag?.forName)cancelGesture()
   return
  }
  if(drag||pinch)return;
@@ -4815,7 +4875,7 @@ function onDown(ev){
  const denied=k==='pet'&&g.refuses&&!carry&&!tuckedIn()
 
  dragMap=null
- drag={k,id:ev.pointerId,x,y,started:t,px:x,py:y,pt:t,moved:false,v:0,from:panel,client:[ev.clientX,ev.clientY],taken:false}
+ drag={k,id:ev.pointerId,x,y,started:t,px:x,py:y,pt:t,moved:false,v:0,from:panel,client:[ev.clientX,ev.clientY],pointer:[ev.clientX,ev.clientY]}
  if((k==='pet'||k==='peek')&&isNamed()){
   drag.forName=true;drag.denied=denied;drag.touch=ev.pointerType==='touch'||ev.pointerType==='pen'
  }else if(denied){drag=null;refusedTouch();return}
@@ -4829,9 +4889,10 @@ function onMove(ev){
   if(fingers.size>=2){let a=gesture();changeZoom(zoom*a.d/pinch.d,pinch.x,pinch.y,a.x-pinch.x,a.y-pinch.y);pinch=a}
   return
  }
+ if(drag&&ev.pointerId!==drag.id)return
  mouse=point(ev);let [x,y]=mouse
  if(!drag){let hover=hit(x,y);sky.style.cursor=hover==='dial'?'ns-resize':hover&&hover!=='floor'&&hover!=='basin'&&hover!=='desk'&&hover!=='inside'&&hover!=='porch'&&hover!=='rug'?movable(hover)?'grab':'pointer':zoom>1?'move':'default';return}
- if(ev.pointerId!==drag.id)return
+ drag.pointer=[ev.clientX,ev.clientY]
  inputPending=true
  if(drag.k==='dial'){moveDial(x,y);return}
  if(drag.k==='draw'){inkAt(x,y);return}
@@ -4848,8 +4909,13 @@ function onMove(ev){
  }
  if(!panel&&d>4&&fixedProps.includes(drag.k)){drag.stationary=true;return}
  if(!drag.moved&&!panel&&d>4&&t-drag.started>=450){
-  if(edible(drag.k)&&zoneOf(drag.k)==='board')drag.k='board'
+  // A loaded board can be fully covered. A short drag still lifts just the item.
+  const item=fromDish(drag.k)||drag.k
+  if(zoneOf(item)==='board')drag.k='board'
  }
+ const takeOut=panel==='fridge'&&(shelfKeys.includes(drag.k)||drag.k==='peek')
+ // Keep the item on its shelf until the same gesture can close the door.
+ if(!drag.moved&&takeOut&&d<=12)return
  if(d>4&&movable(drag.k)&&(!panel||panel==='fridge')){
   if(!drag.moved){
    if(carry&&carry!==drag.k)carry=null
@@ -4866,28 +4932,20 @@ function onMove(ev){
   }
   let dt=t-drag.pt
   if(dt>=12){drag.vx=(x-drag.px)/dt;drag.vy=(y-drag.py)/dt;drag.v=dist(drag.px,drag.py,x,y)/dt;drag.px=x;drag.py=y;drag.pt=t}
-  if(panel==='fridge'&&[...shelfKeys,'peek'].includes(drag.k)&&d>12){
-   tapFridge();mouse=point(ev);drag.taken=true;
+  if(takeOut){
+   // Closing the panel paints synchronously. Finish the handoff before that frame.
+   mouse=point(ev,false)
+   const [a,b]=mouse
+   Object.assign(drag,{x:a,y:b,px:a,py:b,pt:t,v:0,vx:0,vy:0})
    if(drag.k==='peek'){settle('door',true);drag.k='pet'}else noticeMeal()
+   tapFridge()
   }
  }
 }
 // The room owns the pet and its clock. The companion has a separate render surface.
 let trip=0,tearDown=null,dragMap=null
-let nextTripId=1,pendingTrip=null,activeDeskTripId=0,lastSyncedPetKey='',deskHintTimer=0
+let nextTripId=1,pendingTrip=null,activeDeskTripId=0,lastSyncedPetKey=''
 const miniKinds=['opening','pip','popup','inline','electron']
-function deskHint(message){
- if(!desktopApi)return
- let hint=document.getElementById('deskHint')
- if(!hint){
-  hint=document.createElement('div');hint.id='deskHint';hint.setAttribute('role','status')
-  hint.style.cssText='position:fixed;left:50%;bottom:6%;transform:translateX(-50%);max-width:92vw;width:max-content;padding:8px 15px;background:#fff9e6;color:#624e3e;border:2px solid #a48967;border-radius:10px;box-shadow:0 3px #73563e33;font:14px/1.6 "Microsoft YaHei",sans-serif;text-align:center;pointer-events:none;z-index:4'
-  document.body.appendChild(hint)
- }
- clearTimeout(deskHintTimer)
- hint.textContent=message;hint.hidden=false
- deskHintTimer=setTimeout(()=>{hint.hidden=true},3600)
-}
 function petSnapshot(){
  return {
   hue:g.hue,
@@ -4914,7 +4972,7 @@ function handleDeskReady(payload){
   return
  }
  now=Date.now();t=performance.now();check()
- if(!pendingTrip||pendingTrip.tripId!==tripId||!canTravel()){
+ if(!pendingTrip||pendingTrip.tripId!==tripId||!canTravel()||drag||pinch){
   if(pendingTrip&&pendingTrip.tripId===tripId)pendingTrip=null
   desktopApi.closeDesk(tripId)
   return
@@ -4922,16 +4980,16 @@ function handleDeskReady(payload){
  pendingTrip=null
  wake();stopActivity();pet.move=null;pet.at='rest'
  away='electron';activeDeskTripId=tripId;lastSyncedPetKey=''
- const hint=document.getElementById('deskHint')
- if(hint)hint.hidden=true
+ room.deskFailedUntil=0
  syncDeskPet(true)
  if(!document.hidden&&!appAway)redraw()
+ desktopApi.presentDesk(tripId)
 }
 function handleDeskFailed(payload){
  const tripId=payload?.tripId
  if(!pendingTrip||tripId&&pendingTrip.tripId!==tripId)return
- pendingTrip=null
- deskHint('桌宠窗口未能打开，请稍后按 D 重试。')
+ pendingTrip=null;inputPending=true
+ room.deskFailedUntil=performance.now()+1600
 }
 function handleDeskReturned(payload){
  const tripId=payload?.tripId
@@ -4948,7 +5006,7 @@ function backHome(close=true){
  if(desktopApi){
   if(pendingTrip){
    const pendingId=pendingTrip.tripId
-   pendingTrip=null
+   pendingTrip=null;inputPending=true
    if(close)desktopApi.cancelDesk(pendingId)
    if(!away)return
   }
@@ -5187,19 +5245,19 @@ function miniSize(){return {width:236,height:204,preferInitialWindowPlacement:tr
 function takeOutside(opts=null){
  if(desktopApi){
   if(pendingTrip)return true
-  if(!canTravel())return false
-  cancelNameGesture()
+  if(!canTravel()||drag||pinch)return false
+  cancelGesture()
   const tripId=nextTripId++
-  const p={tripId}
-  pendingTrip=p
-  desktopApi.openDesk({tripId,fromDrag:Boolean(opts&&opts.fromDrag),state:petSnapshot()}).then(res=>{
+  const fromDrag=!!opts?.fromDrag
+  pendingTrip={tripId,fromDrag,point:mouse.slice()}
+  desktopApi.openDesk({tripId,fromDrag,anchor:opts?.anchor,fromKey:!!opts?.fromKey,state:petSnapshot()}).then(res=>{
    if(res&&res.ok===false)handleDeskFailed({tripId,reason:res.error})
   }).catch(()=>{handleDeskFailed({tripId,reason:'ipc-error'})})
   return true
  }
  if(!canTravel())return false
  
- cancelNameGesture()
+ cancelGesture()
  
  if(!window.open&&!window.documentPictureInPicture?.requestWindow&&!document.createElement)return false
  wake();stopActivity();pet.move=null;pet.at='rest';away='opening'
@@ -5214,12 +5272,16 @@ function takeOutside(opts=null){
  return ordinaryMini(sessionNo)
 }
 function miniKey(ev){
- if(!gameStarted||panel||drag||composing||document.activeElement===given||ev.repeat||ev.isComposing||ev.ctrlKey||ev.altKey||ev.metaKey||(desktopApi&&ev.shiftKey)||(ev.key?.toLowerCase()!=='d'&&ev.code!=='KeyD'))return
+ if(!gameStarted||panel||drag||pinch||composing||document.activeElement===given||ev.repeat||ev.isComposing||ev.ctrlKey||ev.altKey||ev.metaKey||(desktopApi&&ev.shiftKey))return
+ if(desktopApi&&away==='electron'&&ev.isTrusted&&ev.code==='KeyR'){
+  ev.preventDefault();desktopApi.toggleRhythm();return
+ }
+ if(ev.key?.toLowerCase()!=='d'&&ev.code!=='KeyD')return
  if(desktopApi){
   ev.preventDefault()
   now=Date.now();t=performance.now();check()
   if(away||pendingTrip){backHome();return}
-  takeOutside({fromDrag:false})
+  takeOutside({fromKey:ev.isTrusted})
   return
  }
  if(miniKinds.includes(away)){ev.preventDefault();backHome();return}
@@ -5237,9 +5299,15 @@ document.addEventListener('keydown',miniKey)
 function onUp(ev){
  if(!gameStarted)return
  fingers.delete(ev.pointerId);if(fingers.size<2)pinch=null;
- if(!drag||ev.pointerId!==drag.id)return;
+ if(!drag||ev.pointerId!==drag.id)return
  inputPending=true
  now=Date.now();t=performance.now();check();if(!drag)return
+ // A short, fast drag can reach pointerup without a final pointermove.
+ if(!drag.moved&&!drag.pan&&movable(drag.k)){
+  const [x,y]=point(ev)
+  if(dist(x,y,drag.x,drag.y)>4)onMove(ev)
+  if(!drag)return
+ }
  mouse=point(ev);let [x,y]=mouse,D=drag,k=D.k;drag=null;sky.style.cursor='default'
  if(D.forName&&!D.moved){
   revealHold(D,t)
@@ -5266,7 +5334,11 @@ function onUp(ev){
    save(g);return
   }
   if(k===carry)carry=null
-  if(k==='pet'){const outside=travelZone(x,y);dragMap=null;if(outside&&takeOutside({fromDrag:true}))return}
+  if(k==='pet'){
+   const outside=travelZone(x,y)||desktopApi&&(ev.clientX<=0||ev.clientY<=0||ev.clientX>=innerWidth-1||ev.clientY>=innerHeight-1)
+   dragMap=null
+   if(outside&&takeOutside({fromDrag:true,anchor:{x:ev.clientX,y:ev.clientY}}))return
+  }
   let speed=dist(x,y,D.x,D.y)/max(18,t-D.started),fast=speed>.66||D.v>.85&&t-D.pt<100
   putDown(k,x,y,fast&&dist(x,y,D.x,D.y)>55,D);return
  }
@@ -5283,7 +5355,7 @@ function check(){
  if(g.day!==day||g.pan!==cooked||g.ill!==wasIll||baking!==g.bake||g.pricks!==priorPricks){
   if(cooked!==g.pan&&!g.fry){hot(false);sound('plop');flare(238,128,'steam',6)}
   if(baking>0&&g.bake===0){sound('chime');flare(240,185,'steam',6)}
-  if(day!==g.day){if(baskets.includes(carry))carry=null;if(drag&&baskets.includes(drag.k))drag=null}
+  if(day!==g.day){if(baskets.includes(carry))carry=null;if(drag&&baskets.includes(drag.k))cancelGesture()}
   if(wasIll&&!g.ill)pet.nextAct=t+1200
   save(g)
  }
@@ -5299,12 +5371,16 @@ function check(){
  syncDeskPet(false)
 }
 let last=-1000,lastCheck=-1000,paused=0,appAway=false,inputPending=false
+let frameRequest=0
+function requestRoomFrame(){
+ if(!frameRequest&&gameStarted&&!appAway&&!document.hidden)frameRequest=requestAnimationFrame(loop)
+}
 function loop(frame){
- t=frame;now=Date.now();requestAnimationFrame(loop)
- if(!gameStarted)return
- if(appAway||document.hidden)return
+ frameRequest=0
+ if(!gameStarted||appAway||document.hidden)return
+ t=frame;now=Date.now();requestRoomFrame()
  const active=drag||dialTween||room.curtain!==(g.blind?1:0)||pet.move||pet.jump>t||
-  room.volley||pet.talk>t||t-pouring<830||t-melt<1500||burst.length||room.heart
+  room.volley||pet.talk>t||t-pouring<830||t-melt<1500||burst.length||heartVisible()
  // Paint pointer motion and the final drop promptly. Keep idle frames throttled.
  if(t-last<(inputPending?16:active?32:68))return
  inputPending=false;last=t
@@ -5317,7 +5393,8 @@ function resume(){
  if(!gameStarted)return
  now=Date.now();t=performance.now()
  if(document.hidden||appAway){
-  hideName();if(!paused)paused=now;music.pause();drag=null;fingers.clear();pinch=null;
+  cancelAnimationFrame(frameRequest);frameRequest=0
+  cancelGesture();if(!paused)paused=now;music.pause()
   for(let k of runningSounds.keys())stopSound(k)
   return
  }
@@ -5325,14 +5402,21 @@ function resume(){
  check()
  if(paused&&now-paused>22000&&live()&&!panel&&!listening()&&!away&&!(pet.at==='bed'&&now<g.restedUntil)&&!tuckedIn()){carry=null;stopActivity();enter()}
  if(room.bellPending){room.bellPending=false;room.bell=t+4200;flare(...off('timer',332,186),'twinkle',9)}
- scheduleBell();paused=0
+ scheduleBell();paused=0;inputPending=true;redraw();requestRoomFrame()
 }
 sky.addEventListener('pointerdown',onDown);sky.addEventListener('pointermove',onMove);sky.addEventListener('pointerup',onUp);
-window.addEventListener('blur',cancelNameGesture)
-window.addEventListener('pagehide',cancelNameGesture)
-sky.addEventListener('lostpointercapture',ev=>{if(drag?.id===ev.pointerId)cancelNameGesture()})
-sky.addEventListener('pointercancel',ev=>{hideName();fingers.delete(ev.pointerId);pinch=null;drag=null;sky.style.cursor='default'})
-sky.addEventListener('wheel',ev=>{ev.preventDefault();changeZoom(zoom*Math.exp(-ev.deltaY*.0016),ev.clientX,ev.clientY)},{passive:false})
+window.addEventListener('blur',cancelGesture)
+window.addEventListener('pagehide',cancelGesture)
+function interruptPointer(ev){
+ if(drag?.id===ev.pointerId){cancelGesture();return}
+ if(fingers.delete(ev.pointerId)&&pinch)pinch=fingers.size>=2?gesture():null
+}
+sky.addEventListener('lostpointercapture',interruptPointer)
+sky.addEventListener('pointercancel',interruptPointer)
+sky.addEventListener('wheel',ev=>{
+ ev.preventDefault()
+ if(!drag&&!pinch)changeZoom(zoom*Math.exp(-ev.deltaY*.0016),ev.clientX,ev.clientY)
+},{passive:false})
 document.addEventListener('contextmenu',e=>e.preventDefault());
 document.addEventListener('visibilitychange',resume)
 function syncHouse(next){
@@ -5347,7 +5431,7 @@ function syncHouse(next){
  for(const k of [drag?.k,carry]){
   const q=fromDish(k)
   if(q&&(g[q].food!==next[q].food||g[q].served!==next[q].served||g[q].where!==next[q].where)){
-   if(drag?.k===k)cancelNameGesture()
+   if(drag?.k===k)cancelGesture()
    if(carry===k)carry=null
   }
  }
@@ -5387,7 +5471,10 @@ window.addEventListener('storage',e=>{
 window.addEventListener('pageshow',e=>{if(!desktopApi&&e.persisted)syncHouse(initial())})
 window.addEventListener('resize',sizeGame);window.visualViewport?.addEventListener('resize',sizeGame)
 window.visualViewport?.addEventListener('scroll',sizeGame);
-document.addEventListener('keydown',ev=>{if(!gameStarted)return;if(ev.key==='Escape'){if(!panel&&(miniKinds.includes(away)||pendingTrip)){backHome();return}cancelNameGesture();if(panel==='fridge')tapFridge();else if(panel==='paper')leaveLetter();else if(panel!=='name')show('');carry=null;if(zoom!==1)changeZoom(1,0,0)}})
+document.addEventListener('keydown',ev=>{if(!gameStarted)return;if(ev.key==='Escape'){if(!panel&&!drag&&(miniKinds.includes(away)||pendingTrip)){backHome();return}cancelGesture();carry=null;if(panel==='fridge')tapFridge();else if(panel==='paper')leaveLetter();else if(panel!=='name')show('');if(zoom!==1)changeZoom(1,0,0)}})
+function notifyRoomPainted(){
+ if(desktopApi)requestAnimationFrame(()=>requestAnimationFrame(()=>desktopApi.painted()))
+}
 function startRoomGame(loadedState){
  g=house(loadedState||fresh())
  room.curtain=g.blind?1:0
@@ -5403,7 +5490,7 @@ function startRoomGame(loadedState){
  // Older rooms permitted small things over the dial and the new handle.
  for(const key of placedKeys()){
   const [x,y]=pointOf(key),surface=zoneOf(key)
-  if(surface==='floor'&&!itemClear(key,x,y,widthFor(key,'floor'))){
+  if(surface==='floor'&&(!itemClear(key,x,y,widthFor(key,'floor'))||overlapsHomeBall(key,x,y))){
    const spot=moveSpot(key,x,y,{target:'floor',used:true})
    if(spot){
     if(isDish(key)){g[key].x=spot[0];g[key].y=spot[1];g[key].surface=spot[2]}
@@ -5419,7 +5506,7 @@ function startRoomGame(loadedState){
   if(isDish(key)){g[key].x=pos[0];g[key].y=pos[1]}else flatLayout(key,...pos)
  }
  room.cab=g.dishDrawerOpen?3:-1
- save(g);scheduleBell();redraw();requestAnimationFrame(loop)
+ save(g);scheduleBell();redraw();notifyRoomPainted();requestRoomFrame()
 }
 function showSaveRecovery(res){
  saveLocked=true;gameStarted=false
@@ -5428,7 +5515,7 @@ function showSaveRecovery(res){
  document.getElementById('saveRecoveryReason').textContent=res.reason||'存档文件异常，无法读取。'
  document.getElementById('saveRecoveryPath').textContent='存档位置：'+(res.savePath||'')
  document.getElementById('btnRecoverBackup').hidden=!res.hasBackup
- rec.hidden=false
+ rec.hidden=false;notifyRoomPainted()
 }
 if(desktopApi){
  const BRIDGE_FOODS=new Set(['tomato','carrot','squash','toast','apple','pear','milk','juice','water','egg','fried','grilled','rounds','coins','greens','apples','pears','pancake','tart','roll','gratin','roast','boat','pie','pearPie','cake','orangeCake','sliceTomato','sliceCarrot','sliceSquash','sliceApple','slicePear','sliceToast'])
@@ -5587,6 +5674,11 @@ if(desktopApi){
   }
   desktopApi.sendBridgeResponse({id:req.id,result})
  })
+ desktopApi.onVisibility(({hidden})=>{
+  if(appAway===hidden)return
+  appAway=hidden
+  resume()
+ })
  desktopApi.onDeskReady(handleDeskReady)
  desktopApi.onDeskFailed(handleDeskFailed)
  desktopApi.onDeskReturned(handleDeskReturned)
@@ -5594,7 +5686,6 @@ if(desktopApi){
   if(!gameStarted)return
   now=Date.now();t=performance.now()
   check()
-  syncDeskPet(false)
  })
  desktopApi.onPrepareQuit(async ()=>{
   try{

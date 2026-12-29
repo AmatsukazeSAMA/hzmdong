@@ -1,15 +1,20 @@
 {
   "name": "onejelly-desktop",
   "version": "2.12.7",
-  "description": "一颗小冻 2.12.7 Windows 透明桌宠桌面版",
+  "description": "一颗小冻 · Electron 桌宠版 2.12.7 (Windows x64)",
   "main": "src/main/index.js",
   "author": "OneJelly",
   "license": "UNLICENSED",
   "private": true,
   "scripts": {
+    "audio:build": "node scripts/build-audio.js",
+    "prestart": "node scripts/build-audio.js",
     "start": "electron .",
-    "test:unit": "node --test test/saveStore.test.js test/displayBounds.test.js test/bridgeServer.test.js",
-    "test:room": "electron test/room.js",
+    "test:unit": "node --test test/saveStore.test.js test/displayBounds.test.js test/bridgeServer.test.js test/audio-monitor.test.js test/audio-native.test.js test/rhythm.test.js",
+    "test:room": "electron test/room.js && electron test/roomInteractions.js",
+    "test:desktop": "electron test/desktop.js",
+    "prebuild": "node scripts/build-audio.js",
+    "prebuild:dir": "node scripts/build-audio.js",
     "build": "electron-builder --win portable --x64",
     "build:dir": "electron-builder --win --x64 --dir"
   },
@@ -27,9 +32,16 @@
     },
     "files": [
       "src/**/*",
+      "!src/audio/*.cs",
       "build/icon.png",
       "build/icon.ico",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "out/audio/OneJellyAudio.exe",
+        "to": "audio/OneJellyAudio.exe"
+      }
     ],
     "win": {
       "target": [

@@ -10,6 +10,8 @@ function subscribe(channel, handler) {
 }
 
 contextBridge.exposeInMainWorld('oneJellyRoom', Object.freeze({
+  painted: () => ipcRenderer.send('room:painted'),
+  onVisibility: (handler) => subscribe('room:visibility', handler),
   loadSave: () => ipcRenderer.invoke('save:load'),
   writeSave: (data) => ipcRenderer.invoke('save:write', data),
   recoverBackup: () => ipcRenderer.invoke('save:recover-backup'),
@@ -17,6 +19,8 @@ contextBridge.exposeInMainWorld('oneJellyRoom', Object.freeze({
   openSaveFolder: () => ipcRenderer.invoke('save:open-folder'),
 
   openDesk: (payload) => ipcRenderer.invoke('desk:open', payload),
+  toggleRhythm: () => ipcRenderer.send('rhythm:toggle'),
+  presentDesk: (tripId) => ipcRenderer.send('desk:present', { tripId }),
   cancelDesk: (tripId) => ipcRenderer.send('desk:cancel', { tripId }),
   closeDesk: (tripId) => ipcRenderer.send('desk:close', { tripId }),
   syncDesk: (payload) => ipcRenderer.send('desk:sync', payload),

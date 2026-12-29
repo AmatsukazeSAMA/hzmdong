@@ -124,14 +124,34 @@ function computeDragBounds({ anchorCursor, anchorBounds, currentCursor, width = 
   };
 }
 
-function clampDragEndBounds(bounds, displays, primaryDisplay) {
-  const center = {
-    x: bounds.x + PET_ANCHOR_X,
-    y: bounds.y + PET_ANCHOR_Y
+// Electron rounds both edges of a DIP rectangle separately. On fractional
+// displays choose the nearest integral device-pixel origin, so moving the
+// transparent window doesn't repeatedly resize and clear its surface.
+function alignPetBounds(bounds, displays, primaryDisplay, constrain = true) {
+  const display = findNearestDisplay({
+    x: bounds.x + PET_ANCHOR_X, y: bounds.y + PET_ANCHOR_Y
+  }, displays, primaryDisplay);
+  const scale = display.scaleFactor || 1;
+  const step = [1, 2, 3, 4].find(n => Math.abs(n * scale - Math.round(n * scale)) < 1e-6) || 1;
+  const area = display.workArea || display.bounds;
+  const origin = display.bounds || area;
+  function snap(n, start, min, size, length) {
+    const v = Math.round((n - start) / step);
+    if (!constrain) return start + v * step;
+    const a = Math.ceil((min - start) / step);
+    const b = Math.floor((min + size - length - start) / step);
+    return a > b ? min : start + Math.max(a, Math.min(b, v)) * step;
+  }
+  return {
+    x: snap(bounds.x, origin.x, area.x, area.width, PET_WIN_W),
+    y: snap(bounds.y, origin.y, area.y, area.height, PET_WIN_H),
+    width: PET_WIN_W,
+    height: PET_WIN_H
   };
-  const targetDisplay = findNearestDisplay(center, displays, primaryDisplay);
-  const workArea = targetDisplay.workArea || targetDisplay.bounds;
-  return clampWindowToWorkArea(bounds.x, bounds.y, bounds.width, bounds.height, workArea);
+}
+
+function clampDragEndBounds(bounds, displays, primaryDisplay) {
+  return alignPetBounds(bounds, displays, primaryDisplay);
 }
 
 function ensureWindowOnDisplays(bounds, displays, primaryDisplay) {
@@ -147,6 +167,7 @@ module.exports = {
   clampWindowToWorkArea,
   computeOpenBounds,
   computeDragBounds,
+  alignPetBounds,
   clampDragEndBounds,
   ensureWindowOnDisplays
 };

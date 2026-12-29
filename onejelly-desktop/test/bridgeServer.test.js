@@ -105,3 +105,21 @@ test('bridgeServer enforces Bearer auth, blocks cross-origin, dispatches state/l
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('shutdown finishes while a client is still writing its request', { timeout: 3000 }, async () => {
+  const bridge = createBridgeServer({ port: 0, dispatchToRoom: async () => ({ ok: true }) });
+  const { port, token } = await bridge.start();
+  const req = require('node:http').request({
+    host: '127.0.0.1', port, method: 'POST', path: '/v1/action',
+    headers: { Authorization: 'Bearer ' + token }
+  });
+  req.on('error', () => {}); // Connection shutdown is intentional.
+  try {
+    await new Promise((resolve, reject) => req.write('{', err => err ? reject(err) : resolve()));
+    await bridge.stop();
+    assert.equal(bridge.getPort(), 0);
+  } finally {
+    req.destroy();
+    await bridge.stop();
+  }
+});

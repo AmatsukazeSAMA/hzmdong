@@ -404,10 +404,12 @@ async function runTests() {
       const stillAwayAfterSingle = await room.eval(`away`);
       assert.equal(stillAwayAfterSingle, 'electron', 'Single click must not recall');
 
+      // Set both button and buttons during a CDP drag; an omitted button drops capture.
       // Drag on pet MUST NOT recall and MUST NOT increment room g.moves
       const movesBefore = await room.eval(`g.moves.length`);
       await pet.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 110, y: 136, button: 'left', clickCount: 1 });
-      await pet.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 130, y: 146, buttons: 1 });
+      await pet.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 130, y: 146, button: 'left', buttons: 1 });
+      assert.equal(await pet.eval('isDragging'), true, 'Desktop drag must acquire the pointer');
       await pet.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 130, y: 146, button: 'left', clickCount: 1 });
       await sleep(250);
       assert.equal(await room.eval(`away`), 'electron', 'Drag must not recall');
@@ -453,9 +455,10 @@ async function runTests() {
         };
       })()`);
       await room.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: petClientPos.x, y: petClientPos.y, button: 'left', clickCount: 1 });
-      await room.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: petClientPos.x - 20, y: petClientPos.y - 20, buttons: 1 });
+      await room.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: petClientPos.x - 20, y: petClientPos.y - 20, button: 'left', buttons: 1 });
+      assert.equal(await room.eval("drag?.k === 'pet' && drag.moved"), true, 'Room lost the drag');
       await sleep(30);
-      await room.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 12, y: 12, buttons: 1 });
+      await room.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 12, y: 12, button: 'left', buttons: 1 });
       await sleep(30);
       await room.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 12, y: 12, button: 'left', clickCount: 1 });
 
@@ -604,13 +607,13 @@ async function runTests() {
       await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await sleep(300);
 
-      const afterFail = await room.eval(`({ x: pet.x, y: pet.y, at: pet.at, napUntil: g.napUntil, away, hint: document.getElementById('deskHint')?.textContent || '' })`);
+      const afterFail = await room.eval(`({ x: pet.x, y: pet.y, at: pet.at, napUntil: g.napUntil, away, hasFailureIcon: room.deskFailedUntil > t })`);
       assert.equal(afterFail.away, null);
       assert.equal(afterFail.at, 'sleep', 'Sleep state must be preserved on open failure');
       assert.equal(afterFail.x, before.x, 'Position X must be preserved on open failure');
       assert.equal(afterFail.y, before.y, 'Position Y must be preserved on open failure');
       assert.equal(afterFail.napUntil, before.napUntil, 'Nap deadline must be preserved');
-      assert.match(afterFail.hint, /未能打开/);
+      assert.equal(afterFail.hasFailureIcon, true, 'The failed trip should show a small window icon');
 
       // Second D press retries and succeeds!
       await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });

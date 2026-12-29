@@ -13,9 +13,12 @@ contextBridge.exposeInMainWorld('oneJellyPet', Object.freeze({
   notifyReady: (tripId) => ipcRenderer.send('pet:ready', { tripId }),
   setIgnoreMouse: (ignore) => ipcRenderer.send('pet:ignore-mouse', { ignore: Boolean(ignore) }),
   updateMask: (packed) => ipcRenderer.send('pet:mask', packed),
-  dragStart: () => ipcRenderer.send('pet:drag-start'),
-  dragMove: () => ipcRenderer.send('pet:drag-move'),
-  dragEnd: () => ipcRenderer.send('pet:drag-end'),
+  dragStart: point => ipcRenderer.send('pet:drag-start', point),
+  dragMove: point => ipcRenderer.send('pet:drag-move', point),
+  dragEnd: point => ipcRenderer.send('pet:drag-end', point),
+  onAudioLevels: (handler) => subscribe('rhythm:levels', handler),
+  onRhythmStatus: (handler) => subscribe('rhythm:status', handler),
+  toggleRhythm: () => ipcRenderer.send('rhythm:toggle'),
   recall: () => ipcRenderer.send('pet:recall'),
   onState: (handler) => subscribe('pet:state', handler)
 }));

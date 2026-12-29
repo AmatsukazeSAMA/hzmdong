@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-Hans">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src data:; media-src data:; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; img-src data:; media-src data:; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'">
 <meta charset="utf-8">
 <title>一颗小冻</title>
 <style>
@@ -18,6 +18,7 @@ html,body{width:100%;height:100%;overflow:hidden;background:transparent !importa
   <canvas id="petCanvas" width="110" height="110"></canvas>
   <canvas id="nameTag" hidden width="1" height="1" aria-hidden="true"></canvas>
 </div>
+<script src="./rhythm.js"></script>
 <script>
 'use strict';
 
@@ -123,7 +124,7 @@ function jelly(x, y, j, S = 1) {
   const squash = j.squash || 0, stretch = j.stretch || 0;
   const sx = S * (1 + squash * .13 - stretch * .1);
   const sy = S * (1 - squash * .21 + stretch * .12);
-  const h = (j.mood === 2 ? 1 : 0), f = j.look || 0, dy = j.ear || 0;
+  const h = (j.mood === 2 ? 1 : j.leftEar || 0), f = j.look || 0, dy = j.ear || 0;
   function r(a, b, w, d, c) {
     const X = round(x + a * sx), Y = round(y + (b - 27) * sy);
     R(X, Y, max(1, round(x + (a + w) * sx) - X), max(1, round(y + (b + d - 27) * sy) - Y), c);
@@ -171,7 +172,7 @@ function jelly(x, y, j, S = 1) {
   const a = f, b = 15, drowsy = j.sleep || j.sick || j.mood === 2;
   for (const i of [-1, 1]) {
     const z = i * 6 + a;
-    if (drowsy || j.blink) r(z - 1, b + 2, 4, 1, face);
+    if (drowsy || j.blink || j.wink === i) r(z - 1, b + 2, 4, 1, face);
     else if (j.mood === 1) { r(z - 1, b + 1, 3, 1, face); pix(z - 2, b + 2, face); pix(z + 2, b + 2, face); }
     else r(z - 1, b, 2, 3, face);
     if (j.mood === 1 || drowsy) r(z - 2, b + 4, 4, 1, mix(main, 'ff907f', .65));
@@ -289,10 +290,12 @@ let isDragging = false;
 let holdRevealed = false;
 let badge = null;
 let lastClickAt = 0, lastClickX = 0, lastClickY = 0;
-let dragMoveQueued = false;
+let dragFrame = 0;
+let latestPoint = null;
+const pointerScreen = ev => ({ x: ev.screenX, y: ev.screenY });
 
 function setIgnoring(ignore) {
-  if (isDragging && ignore) return;
+  if (pointerId !== null && ignore) return;
   if (ignore === ignoringMouse) return;
   ignoringMouse = ignore;
   petCanvas.style.cursor = ignore ? 'default' : 'grab';
@@ -317,14 +320,25 @@ function hideTag() {
   }
 }
 
-function cancelPointerState() {
-  if (isDragging) {
-    isDragging = false;
-    window.oneJellyPet.dragEnd();
-  }
+function endPointer(point) {
+  const id = pointerId;
   pointerId = null;
+  isDragging = false;
   holdRevealed = false;
+  if (dragFrame) cancelAnimationFrame(dragFrame);
+  dragFrame = 0;
+  latestPoint = null;
+  if (id !== null) {
+    if (petCanvas.hasPointerCapture(id)) petCanvas.releasePointerCapture(id);
+    window.oneJellyPet.dragEnd(point);
+  }
   petCanvas.style.cursor = ignoringMouse ? 'default' : 'grab';
+}
+
+function cancelPointerState() {
+  endPointer();
+  lastClickAt = 0;
+  hideTag();
 }
 
 function updateTag(ms) {
@@ -374,8 +388,9 @@ petCanvas.addEventListener('pointerdown', (ev) => {
   ev.preventDefault();
   setIgnoring(false);
   pointerId = ev.pointerId;
-  downX = ev.clientX;
-  downY = ev.clientY;
+  downX = ev.screenX;
+  downY = ev.screenY;
+  window.oneJellyPet.dragStart(pointerScreen(ev));
   downAt = performance.now();
   isDragging = false;
   holdRevealed = false;
@@ -393,24 +408,19 @@ petCanvas.addEventListener('pointermove', (ev) => {
     return;
   }
   if (ev.pointerId !== pointerId) return;
-  const moved = Math.hypot(ev.clientX - downX, ev.clientY - downY);
   if (!isDragging) {
-    if (moved > DRAG_THRESHOLD) {
-      isDragging = true;
-      holdRevealed = false;
-      lastClickAt = 0;
-      hideTag();
-      petCanvas.style.cursor = 'grabbing';
-      window.oneJellyPet.dragStart();
-      window.oneJellyPet.dragMove();
-    }
-    return;
+    if (Math.hypot(ev.screenX - downX, ev.screenY - downY) <= DRAG_THRESHOLD) return;
+    isDragging = true;
+    holdRevealed = false;
+    lastClickAt = 0;
+    hideTag();
+    petCanvas.style.cursor = 'grabbing';
   }
-  if (!dragMoveQueued) {
-    dragMoveQueued = true;
-    requestAnimationFrame(() => {
-      dragMoveQueued = false;
-      if (isDragging) window.oneJellyPet.dragMove();
+  latestPoint = pointerScreen(ev);
+  if (!dragFrame) {
+    dragFrame = requestAnimationFrame(() => {
+      dragFrame = 0;
+      if (isDragging) window.oneJellyPet.dragMove(latestPoint);
     });
   }
 });
@@ -418,24 +428,16 @@ petCanvas.addEventListener('pointermove', (ev) => {
 petCanvas.addEventListener('pointerup', (ev) => {
   if (ev.pointerId !== pointerId) return;
   const nowPerf = performance.now();
-  const wasDragging = isDragging;
+  const wasDragging = isDragging || Math.hypot(ev.screenX - downX, ev.screenY - downY) > DRAG_THRESHOLD;
   const wasRevealed = holdRevealed || (!wasDragging && isNamed(petState) && nowPerf - downAt > TAG_HOLD);
   if (wasRevealed && !badge && isNamed(petState)) {
     badge = { start: nowPerf, end: nowPerf + TAG_LINGER, generation: petState.generation };
   }
 
-  try {
-    if (petCanvas.hasPointerCapture(pointerId)) petCanvas.releasePointerCapture(pointerId);
-  } catch {
-    // Ignore.
-  }
-
-  pointerId = null;
-  holdRevealed = false;
-
+  // Flush the release position even if an entire gesture fitted between two frames.
+  endPointer(wasDragging ? pointerScreen(ev) : undefined);
   if (wasDragging) {
-    isDragging = false;
-    window.oneJellyPet.dragEnd();
+    hideTag();
     lastClickAt = 0;
     updateHover(ev.clientX, ev.clientY);
     return;
@@ -466,27 +468,21 @@ petCanvas.addEventListener('pointerup', (ev) => {
   updateHover(ev.clientX, ev.clientY);
 });
 
-petCanvas.addEventListener('pointercancel', () => {
+function interruptDrag(ev) {
+  if (ev.pointerId !== pointerId) return;
   cancelPointerState();
-  hideTag();
   setIgnoring(true);
-});
-
-window.addEventListener('blur', () => {
-  if (pointerId !== null && !isDragging) {
-    pointerId = null;
-    holdRevealed = false;
-  }
-  if (badge && badge.end === Infinity) {
-    hideTag();
-  }
-});
+}
+petCanvas.addEventListener('pointercancel', interruptDrag);
+petCanvas.addEventListener('lostpointercapture', interruptDrag);
+window.addEventListener('blur', cancelPointerState);
+window.addEventListener('pagehide', cancelPointerState);
 
 document.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
 document.addEventListener('keydown', (ev) => {
   if (
-    ev.repeat ||
+    pointerId !== null || ev.repeat ||
     ev.isComposing ||
     ev.ctrlKey ||
     ev.altKey ||
@@ -495,12 +491,27 @@ document.addEventListener('keydown', (ev) => {
   ) {
     return;
   }
+  if (ev.code === 'KeyR' && ev.isTrusted) {
+    ev.preventDefault();
+    window.oneJellyPet.toggleRhythm();
+    return;
+  }
   if (ev.key?.toLowerCase() === 'd' || ev.code === 'KeyD') {
     ev.preventDefault();
     cancelPointerState();
     hideTag();
     window.oneJellyPet.recall();
   }
+});
+
+let rhythm = null, soundIconUntil = 0;
+window.oneJellyPet.onRhythmStatus(({ tripId, status }) => {
+  if (tripId !== petTripId) return;
+  rhythm = status === 'listening' ? createRhythm() : null;
+  soundIconUntil = performance.now() + 1000;
+});
+window.oneJellyPet.onAudioLevels(levels => {
+  if (rhythm && !petState?.sick && pointerId === null) rhythm.sample(levels, performance.now());
 });
 
 let lastFrame = -1000;
@@ -526,14 +537,15 @@ function syncMaskToMain(force = false) {
 function drawFrame(ms) {
   requestAnimationFrame(drawFrame);
   if (!petState) return;
-  if (readySent && ms - lastFrame < 50) return;
+  const dance = pointerId === null && !petState.sick && !badge && rhythm?.pose(ms);
+  if (readySent && ms - lastFrame < (dance ? 24 : 50)) return;
   lastFrame = ms;
 
   pixels.fill(0);
   jellyMask.fill(0);
 
   const phase = ms % 12000;
-  const jumpLogical = !isDragging && !petState.sick && phase < 700
+  const jumpLogical = dance ? round(dance.jump) : pointerId === null && !petState.sick && phase < 700
     ? round(9 * abs(sin((phase * PI) / 350)))
     : 0;
   const baseY = 88;
@@ -552,7 +564,18 @@ function drawFrame(ms) {
     sick: petState.sick
   };
 
-  jelly(55, drawY, jObj, scale);
+  if (dance) {
+    jObj.blink = dance.blink;
+    jObj.look = dance.look;
+    jObj.mood = dance.smile ? 1 : 0;
+    jObj.wink = dance.wink;
+    jObj.chat = dance.chat;
+    jObj.ear = dance.ear;
+    jObj.leftEar = dance.leftEar;
+    jObj.squash = dance.squash;
+    jObj.stretch = dance.stretch;
+  }
+  jelly(55 + (dance ? round(dance.x) : 0), drawY, jObj, scale);
 
   // Record exact rendered silhouette pixels for mouse hit-testing before optional timer pill.
   for (let i = 0; i < pixels.length; i++) {
@@ -562,6 +585,25 @@ function drawFrame(ms) {
 
   const sy = scale * (1 - (jObj.squash || 0) * .21 + (jObj.stretch || 0) * .12);
   currentHeadYCss = (drawY - 27 * sy) * (CSS_H / H);
+
+  // Brief speaker feedback is outside the hit mask and never blocks the name tag.
+  if (ms < soundIconUntil && !badge && pointerId === null) {
+    const x = 83, y = 18;
+    const color = rhythm ? '347d70' : 'b85a4c';
+    box(x, y, 21, 17, 'fff9df', '8a715b', 4);
+    R(x+4, y+6, 4, 5, color);
+    for (let i = 0; i < 4; i++) R(x+7+i, y+6-i, 1, 5+2*i, color);
+    if (rhythm) {
+      R(x+12, y+7, 1, 3, color);
+      R(x+15, y+6, 1, 5, color);
+      for (const j of [5, 11]) dot(x+14, y+j, color);
+    } else {
+      for (let i = 0; i < 5; i++) {
+        dot(x+12+i, y+6+i, color);
+        dot(x+12+i, y+10-i, color);
+      }
+    }
+  }
 
   // Pomodoro countdown pill (read-only visual synced from room deadline).
   const left = focusPhase(petState.study, Date.now());
@@ -584,7 +626,7 @@ function drawFrame(ms) {
 
   if (!readySent && petTripId > 0) {
     readySent = true;
-    window.oneJellyPet.notifyReady(petTripId);
+    requestAnimationFrame(() => window.oneJellyPet.notifyReady(petTripId));
   }
 }
 
