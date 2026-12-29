@@ -1,7 +1,8 @@
 {
   "name": "onejelly-desktop",
+  "productName": "OneJelly",
   "version": "2.12.7",
-  "description": "一颗小冻 · Electron 桌宠版 2.12.7 (Windows x64)",
+  "description": "一颗小冻 · Electron 桌宠版 2.12.7 (Windows / macOS)",
   "main": "src/main/index.js",
   "author": "OneJelly",
   "license": "UNLICENSED",
@@ -15,8 +16,8 @@
     "test:desktop": "electron test/desktop.js",
     "prebuild": "node scripts/build-audio.js",
     "prebuild:dir": "node scripts/build-audio.js",
-    "build": "electron-builder --win portable --x64",
-    "build:dir": "electron-builder --win --x64 --dir"
+    "build": "electron-builder --publish never",
+    "build:dir": "electron-builder --dir --publish never"
   },
   "devDependencies": {
     "electron": "^45.8.2",
@@ -33,18 +34,34 @@
     },
     "files": [
       "src/**/*",
-      "!src/audio/*.cs",
+      "!src/audio/*.{cs,mm,h}",
       "build/icon.png",
       "build/icon.ico",
       "package.json"
     ],
-    "extraResources": [
-      {
-        "from": "out/audio/OneJellyAudio.exe",
-        "to": "audio/OneJellyAudio.exe"
-      }
-    ],
+    "mac": {
+      "target": ["dmg"],
+      "category": "public.app-category.simulation-games",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "notarize": false,
+      "extendInfo": {
+        "NSAudioCaptureUsageDescription": "按 D 让小冻跟随系统播放的声音律动。按 R 暂停，召回小冻时停止。"
+      },
+      "extraResources": [
+        {
+          "from": "out/audio/OneJellyAudio",
+          "to": "audio/OneJellyAudio"
+        }
+      ]
+    },
     "win": {
+      "extraResources": [
+        {
+          "from": "out/audio/OneJellyAudio.exe",
+          "to": "audio/OneJellyAudio.exe"
+        }
+      ],
       "target": [
         {
           "target": "portable",

@@ -14,7 +14,7 @@ function createAudioMonitor({ executable, onLevels, onStatus, spawnProcess = spa
     const child = active;
     if (!child) return;
     active = null;
-    child.stdin.end(); // EOF lets WASAPI release the endpoint on the capture thread.
+    child.stdin.end(); // EOF lets the helper release its native audio resources.
     const forceStop = setTimeout(() => {
       if (child.exitCode === null && !child.killed) child.kill();
     }, 500);

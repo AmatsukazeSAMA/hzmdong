@@ -3,6 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const { app, BrowserWindow, ipcMain, screen, session, shell, Menu, Tray } = require('electron');
+const { createMenuBarIcon, supportsAudioTap } = require('./mac');
 const { createAudioMonitor } = require('../audio/monitor');
 const { createSaveStore } = require('./saveStore');
 const { parseBridgeConfig, createBridgeServer } = require('./bridgeServer');
@@ -18,6 +19,9 @@ const APP_ID = 'com.onejelly.desktop';
 const APP_NAME = 'OneJelly';
 const OPEN_TIMEOUT_MS = 6000;
 const QUIT_WAIT_MS = 2500;
+const isMac = process.platform === 'darwin';
+const systemAudioSupported = !app.commandLine.hasSwitch('disable-system-audio') &&
+  (process.platform === 'win32' || (isMac && supportsAudioTap(process.getSystemVersion())));
 
 const customUserData = app.commandLine.getSwitchValue('user-data-dir');
 app.setName(APP_NAME);
@@ -66,7 +70,7 @@ let silent = false;
 // saves or the optional bridge. The helper sends four band levels only.
 const monitor = createAudioMonitor({
   executable: path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '../../out'),
-    'audio', 'OneJellyAudio.exe'),
+    'audio', isMac ? 'OneJellyAudio' : 'OneJellyAudio.exe'),
   onLevels(levels) {
     if (!rhythmEligible || !rhythmEnabled || !petReady || isQuitting) return;
     const quiet = levels.level < 0.0005;
@@ -209,16 +213,17 @@ function updateTrayMenu() {
 function minimizeToTray() {
   if (!roomWindow || roomWindow.isDestroyed() || isQuitting) return;
   setRoomHidden(true);
-  if (process.platform !== 'win32') return;
+  if (!isMac && process.platform !== 'win32') return;
   try {
     if (!tray) {
-      tray = new Tray(iconPath('ico'));
+      tray = new Tray(isMac ? createMenuBarIcon() : iconPath('ico'));
       tray.setToolTip(APP_NAME);
       updateTrayMenu();
-      tray.on('click', restoreAndFocusRoom);
+      // On macOS the primary click opens the menu, including the audio toggle.
+      if (!isMac) tray.on('click', restoreAndFocusRoom);
     }
-    // Hide only after there is a working way back from the notification area.
-    roomWindow.hide();
+    // macOS keeps the native minimized window available from the Dock.
+    if (!isMac) roomWindow.hide();
   } catch {
     removeTray();
     // A missing shell icon should leave the normal taskbar minimize path intact.
@@ -227,6 +232,7 @@ function minimizeToTray() {
 
 function restoreAndFocusRoom() {
   if (isQuitting || !roomPainted || !roomWindow || roomWindow.isDestroyed()) return;
+  if (isMac && app.isHidden()) app.show();
   setRoomHidden(false);
   if (roomWindow.isMinimized()) roomWindow.restore();
   if (!roomWindow.isVisible()) roomWindow.show();
@@ -268,6 +274,7 @@ function createRoomWindow() {
     minHeight: 420,
     title: '一颗小冻 · 2.12.7',
     backgroundColor: '#c3e9ea',
+    acceptFirstMouse: isMac,
     autoHideMenuBar: true,
     show: false,
     icon: winIcon,
@@ -282,7 +289,16 @@ function createRoomWindow() {
     }
   });
 
-  roomWindow.removeMenu();
+  if (isMac) {
+    // Includes Cmd+H and macOS window occlusion. Keep the simulation ticking
+    // without scheduling frames for a hidden or fully covered room.
+    roomWindow.on('hide', () => setRoomHidden(true));
+    roomWindow.on('show', () => {
+      if (!roomWindow.isMinimized()) setRoomHidden(false);
+    });
+  } else {
+    roomWindow.removeMenu();
+  }
   lockDownWebContents(roomWindow.webContents);
   roomWindow.on('minimize', minimizeToTray);
   roomWindow.on('restore', () => {
@@ -369,6 +385,9 @@ function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
       width: PET_WIN_W,
       height: PET_WIN_H,
       frame: false,
+      // A macOS panel joins Spaces and floats over fullscreen apps without
+      // hiding the Dock or activating the room on the first drag.
+      ...(isMac ? { type: 'panel', acceptFirstMouse: true } : {}),
       thickFrame: false,
       roundedCorners: false,
       transparent: true,
@@ -399,8 +418,8 @@ function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
   }
 
   petWindow = created;
-  rhythmEligible = process.platform === 'win32' && fromKey === true && !fromDrag;
-  created.removeMenu();
+  rhythmEligible = systemAudioSupported && fromKey === true && !fromDrag;
+  if (!isMac) created.removeMenu();
   created.setAlwaysOnTop(true, 'floating');
   lockDownWebContents(created.webContents);
 
@@ -818,6 +837,12 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(() => {
+  if (isMac) {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' }, { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }
+    ]));
+    app.on('activate', restoreAndFocusRoom);
+  }
   saveStore = createSaveStore(path.join(app.getPath('userData'), 'save'));
   setupOfflineRequestFilter();
   registerIpc();

@@ -1,21 +1,26 @@
 'use strict';
 
-// Integration test with the real main process, windows, preload IPC and Windows tray.
+// Integration test with the real main process, windows, preload IPC and system menu.
 // Delay disk access and inject level data so this test needs no live audio source.
-const { app, Tray, screen } = require('electron');
+const { app, Menu, Tray, screen } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const saves = require('../src/main/saveStore');
 const audio = require('../src/audio/monitor');
+const { createMenuBarIcon, supportsAudioTap } = require('../src/main/mac');
 
-if (process.platform !== 'win32') {
-  console.log('Desktop tray tests require Windows.');
+const isMac = process.platform === 'darwin';
+if (!isMac && process.platform !== 'win32') {
+  console.log('Desktop tray tests require Windows or macOS.');
   process.exit(0);
 }
 
-app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'jelly-desktop-')));
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'jelly-desktop-'));
+app.setPath('userData', profile);
+const hasAudio = !app.commandLine.hasSwitch('disable-system-audio') &&
+  (!isMac || supportsAudioTap(process.getSystemVersion()));
 app.commandLine.appendSwitch('mute-audio');
 delete process.env.ONEJELLY_MCP_BRIDGE;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -65,19 +70,20 @@ async function until(predicate, message) {
   throw new Error('Timed out: ' + message);
 }
 
-async function key(win, letter) {
+async function key(win, letter, modifiers = 0) {
   const debug = win.webContents.debugger;
   if (!debug.isAttached()) debug.attach('1.3');
   for (const type of ['keyDown', 'keyUp']) {
     if (!win.isDestroyed()) await debug.sendCommand('Input.dispatchKeyEvent', {
-      type, key: letter, code: 'Key' + letter.toUpperCase()
+      type, key: letter, code: 'Key' + letter.toUpperCase(), modifiers
     });
   }
 }
 
 async function minimize() {
   room.minimize();
-  await until(() => icon && !icon.isDestroyed() && !room.isVisible(), 'minimize to tray');
+  await until(() => icon && !icon.isDestroyed() &&
+    (isMac ? room.isMinimized() : !room.isVisible()), 'minimize to tray');
   await until(() => js('appAway&&!frameRequest'), 'pause room');
 }
 
@@ -88,6 +94,12 @@ async function restored() {
 
 async function test() {
   await until(() => room?.isVisible(), 'first room paint');
+  assert.equal(app.getName(), 'OneJelly');
+  assert.equal(app.getPath('userData'), profile);
+  assert.equal(path.basename(callbacks.executable), isMac ? 'OneJellyAudio' : 'OneJellyAudio.exe');
+  assert.equal(supportsAudioTap('14.1.2'), false);
+  assert.equal(supportsAudioTap('14.2'), true);
+  assert.equal(supportsAudioTap('26.0.1'), true);
   assert.equal(earlyShow, false, 'window was visible during save load');
   assert.equal(await js('gameStarted && context.getImageData(332,252,1,1).data[3]===255'), true);
   assert.equal(await js("typeof deskHint"), 'undefined');
@@ -96,9 +108,24 @@ async function test() {
     pet.nextAct=pet.nextTalk=t+3600000; redraw()`);
   await minimize();
   assert.deepEqual(menu.items.filter(i => i.label).map(i => i.label), ['显示小屋', '退出']);
-  icon.emit('click');
+  if (isMac) menu.items[0].click();
+  else icon.emit('click');
   await restored();
   console.log('PASS delayed startup and tray restore');
+
+  if (isMac) {
+    const template = createMenuBarIcon();
+    assert.ok(template.isTemplateImage());
+    assert.deepEqual(template.getSize(), { width: 18, height: 18 });
+    assert.ok(Menu.getApplicationMenu().items.length > 0);
+    await minimize();
+    app.emit('activate', {}, true);
+    await restored();
+    await key(room, 'd', 4); // Command+D is never a summon.
+    assert.equal(await js('!!away'), false);
+    assert.equal(starts, 0);
+    console.log('PASS menu bar template, Dock activation and Command key guard');
+  }
 
   // Never reveal a pet window after a panel supersedes a pending request.
   await js('takeOutside(); show("calendar")');
@@ -117,23 +144,34 @@ async function test() {
     await until(() => pet.isDestroyed(), 'non-keyboard recall');
   }
   await key(room, 'd');
-  await until(() => listening, 'D opens audio');
-  await until(() => petJs('!!rhythm'), 'pet received listener status');
-  callbacks.onLevels({ bass: .18, mid: .02, high: .003, level: .19 });
-  await until(() => petJs('rhythm.pose(performance.now())?.jump>2'), 'beat reaction');
-  await key(room, 'r');
-  await until(() => !listening && petJs('!rhythm'), 'room R stops audio');
-  await key(pet, 'r');
-  await until(() => listening, 'desk R restarts audio');
+  await until(() => !pet.isDestroyed() && pet.isVisible(), 'D opens desktop pet');
+  if (isMac) assert.equal(pet.isVisibleOnAllWorkspaces(), true);
+  if (hasAudio) {
+    await until(() => listening, 'D opens audio');
+    await until(() => petJs('!!rhythm'), 'pet received listener status');
+    callbacks.onLevels({ bass: .18, mid: .02, high: .003, level: .19 });
+    await until(() => petJs('rhythm.pose(performance.now())?.jump>2'), 'beat reaction');
+    await key(room, 'r');
+    await until(() => !listening && petJs('!rhythm'), 'room R stops audio');
+    await key(pet, 'r');
+    await until(() => listening, 'desk R restarts audio');
+  }
   await minimize();
   assert.equal(pet.isVisible(), true);
   const rhythmItem = () => menu.items.find(item => item.type === 'checkbox');
-  assert.equal(rhythmItem().checked, true);
-  rhythmItem().click();
-  assert.equal(listening, false);
-  rhythmItem().click();
-  assert.equal(listening, true);
-  console.log('PASS D-only audio, room and pet toggles, and tray audio control');
+  if (hasAudio) {
+    assert.equal(rhythmItem().checked, true);
+    rhythmItem().click();
+    assert.equal(listening, false);
+    rhythmItem().click();
+    assert.equal(listening, true);
+    console.log('PASS D-only audio, room and pet toggles, and tray audio control');
+  } else {
+    await key(pet, 'r');
+    assert.equal(rhythmItem(), undefined);
+    assert.equal(starts, 0);
+    console.log('PASS D and R without audio support or permission prompts');
+  }
 
   // A move and a release in one event-loop turn must retain the entire delta.
   await petJs(`window.pointer=(type,x,y)=>petCanvas.dispatchEvent(new PointerEvent(type,{
@@ -153,7 +191,7 @@ async function test() {
   console.log('PASS fast drag, blur, recall from tray and listener shutdown');
 
   await key(room, 'd');
-  await until(() => listening, 'reopen');
+  await until(() => !pet.isDestroyed() && pet.isVisible() && listening === hasAudio, 'reopen');
   pet.destroy();
   await until(() => !listening && js('!away'), 'external close');
   await minimize();

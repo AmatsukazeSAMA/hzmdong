@@ -21,8 +21,31 @@ function compileAudio(target, additionalArgs = []) {
   ], { cwd: root, windowsHide: true, stdio: 'inherit' });
 }
 
-if (require.main === module && process.platform === 'win32') {
-  compileAudio(path.join(root, 'out', 'audio', 'OneJellyAudio.exe'));
+function compileMacAudio(target, source = path.join(root, 'src', 'audio', 'PlaybackMeter.mm')) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const arch = process.arch === 'x64' ? 'x86_64' : process.arch;
+  execFileSync('/usr/bin/xcrun', [
+    '--sdk', 'macosx', 'clang++', '-std=c++17', '-fobjc-arc', '-fblocks', '-O2',
+    '-mmacosx-version-min=14.2', '-arch', arch, '-framework', 'Foundation',
+    '-framework', 'CoreAudio', source, '-o', target
+  ], { cwd: root, stdio: 'inherit' });
 }
 
-module.exports = { compileAudio };
+if (require.main === module) {
+  const dir = path.join(root, 'out', 'audio');
+  if (process.platform === 'win32') {
+    compileAudio(path.join(dir, 'OneJellyAudio.exe'));
+  } else if (process.platform === 'darwin') {
+    const target = path.join(dir, 'OneJellyAudio');
+    try {
+      compileMacAudio(target);
+    } catch (error) {
+      if (process.env.npm_lifecycle_event !== 'prestart') throw error;
+      // An absent or outdated macOS SDK should not prevent playing the game.
+      fs.rmSync(target, { force: true });
+      console.warn('声音分析器编译失败，请检查 Xcode 命令行工具。小冻仍可正常出门。');
+    }
+  }
+}
+
+module.exports = { compileAudio, compileMacAudio };

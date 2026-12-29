@@ -2,9 +2,9 @@
 
 const fs = require('node:fs/promises');
 const http = require('node:http');
-const path = require('node:path');
 const { z } = require('zod');
 const { CAPABILITIES } = require('../src/main/bridgeServer');
+const { bridgeLocation } = require('./bridgeLocation');
 
 const discovery = z.object({
   protocol: z.literal(CAPABILITIES.protocol),
@@ -17,7 +17,7 @@ async function callBridge(endpoint, payload, signal) {
   // The port and token can change whenever the desktop app restarts.
   let config;
   try {
-    const file = path.join(process.env.APPDATA, 'OneJelly', 'bridge.json');
+    const { file } = bridgeLocation();
     config = discovery.parse(JSON.parse(await fs.readFile(file, 'utf8')));
   } catch {
     return { ok: false, error: 'bridge-unavailable', hint: '请先退出桌宠，再用 --mcp-bridge 参数启动。' };

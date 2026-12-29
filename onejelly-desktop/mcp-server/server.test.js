@@ -11,10 +11,28 @@ const test = require('node:test');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 const { createBridgeServer, CAPABILITIES } = require('../src/main/bridgeServer');
+const { bridgeLocation } = require('./bridgeLocation');
+
+test('macOS and Windows discover only the current profile and pass no credentials to clients', () => {
+  const HOME = '/Users/小冻 One';
+  const APPDATA = 'C:\\Users\\小冻 One\\AppData\\Roaming';
+  const env = { HOME, APPDATA, ONEJELLY_MCP_TOKEN: 'never-export' };
+  assert.deepEqual(bridgeLocation('darwin', env), {
+    env: { HOME }, file: HOME + '/Library/Application Support/OneJelly/bridge.json'
+  });
+  assert.deepEqual(bridgeLocation('win32', env), {
+    env: { APPDATA }, file: APPDATA + '\\OneJelly\\bridge.json'
+  });
+  assert.throws(() => bridgeLocation('darwin', { APPDATA }), /HOME/);
+  assert.throws(() => bridgeLocation('darwin', { HOME: 'relative' }), /HOME/);
+  assert.throws(() => bridgeLocation('win32', { HOME }), /APPDATA/);
+});
 
 async function setup(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), '小冻 MCP-'));
-  const discoveryPath = path.join(root, 'OneJelly', 'bridge.json');
+  const mac = process.platform === 'darwin';
+  const appData = mac ? path.join(root, 'Library', 'Application Support') : root;
+  const discoveryPath = path.join(appData, 'OneJelly', 'bridge.json');
   const client = new Client({ name: 'onejelly-test', version: '1.0.0' });
   const requests = [];
   let bridge;
@@ -24,10 +42,10 @@ async function setup(t) {
     await fs.rm(root, { recursive: true, force: true });
   });
   const config = JSON.parse(execFileSync(process.execPath, [require.resolve('./config')], {
-    cwd: root, env: { ...process.env, APPDATA: root }, encoding: 'utf8'
+    cwd: root, env: { ...process.env, HOME: root, APPDATA: root }, encoding: 'utf8'
   }));
   const entry = config.mcpServers.onejelly;
-  assert.deepEqual(entry.env, { APPDATA: root });
+  assert.deepEqual(entry.env, mac ? { HOME: root } : { APPDATA: root });
   assert.ok(path.isAbsolute(entry.command) && path.isAbsolute(entry.args[0]));
   await client.connect(new StdioClientTransport({ ...entry, cwd: root }));
   async function start() {

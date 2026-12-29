@@ -1,14 +1,14 @@
 'use strict';
 
 // Exercise the native DSP with in-memory test vectors only. No audio device
-// is opened, even on Windows CI runners without an audio service.
+// is opened, even on CI runners without an audio service or permissions.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
-const { compileAudio } = require('../scripts/build-audio');
+const { compileAudio, compileMacAudio } = require('../scripts/build-audio');
 
 const probe = String.raw`
 using System;
@@ -70,6 +70,28 @@ function vector(rate, frequency, bits, floating, extended) {
   return data;
 }
 
+function checkLevels(reply, count) {
+  assert.equal(reply.length, count * 16);
+  for (let i = 0; i < count; i++) {
+    const rms = reply.readFloatLE(i * 16 + 12);
+    assert.ok(Math.abs(rms - Math.SQRT1_2 / 2) < .001);
+    assert.ok(reply.readFloatLE(i * 16 + (i % 3) * 4) > .97 * rms);
+  }
+}
+
+test('macOS meter separates bands in interleaved stereo, planar stereo and mono',
+  { skip: process.platform !== 'darwin' }, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onejelly-band-test-'));
+    const exe = path.join(dir, 'Probe');
+    try {
+      compileMacAudio(exe, path.join(__dirname, 'MacAudioProbe.mm'));
+      checkLevels(execFileSync(exe, [], { timeout: 10000 }), 9);
+    } finally {
+      if (fs.existsSync(exe)) fs.unlinkSync(exe);
+      fs.rmdirSync(dir);
+    }
+  });
+
 test('Windows meter separates bass, mids and highs without stereo cancellation',
   { skip: process.platform !== 'win32' }, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onejelly-band-test-'));
@@ -92,12 +114,7 @@ test('Windows meter separates bass, mids and highs without stereo cancellation',
       const reply = execFileSync(exe, [], {
         windowsHide: true, input: Buffer.concat([header, ...vectors]), timeout: 10000
       });
-      assert.equal(reply.length, vectors.length * 16);
-      for (let i = 0; i < vectors.length; i++) {
-        const rms = reply.readFloatLE(i * 16 + 12);
-        assert.ok(Math.abs(rms - Math.SQRT1_2 / 2) < .001);
-        assert.ok(reply.readFloatLE(i * 16 + (i % 3) * 4) > .97 * rms);
-      }
+      checkLevels(reply, vectors.length);
     } finally {
       for (const temp of [file, exe]) if (fs.existsSync(temp)) fs.unlinkSync(temp);
       fs.rmdirSync(dir);
