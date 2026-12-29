@@ -64,6 +64,7 @@ let latestPetState = null;
 let petHitMask = null;
 let rhythmEligible = false;
 let rhythmEnabled = true;
+let rhythmFailed = false;
 let silent = false;
 
 // Only a confirmed D-key trip can listen. Never put audio into room state,
@@ -79,6 +80,12 @@ const monitor = createAudioMonitor({
   },
   onStatus(status) {
     if (rhythmEligible && rhythmEnabled && petReady && !isQuitting) notifyRhythm(status);
+  },
+  onFailure() {
+    // A stopped helper needs a new start (e.g. after permission was denied).
+    // Temporary device changes send unavailable but keep the helper alive.
+    rhythmFailed = true;
+    updateTrayMenu();
   }
 });
 
@@ -89,6 +96,7 @@ function notifyRhythm(status) {
 
 function applyRhythm() {
   silent = false;
+  rhythmFailed = false;
   if (rhythmEnabled) {
     monitor.start();
   } else {
@@ -99,7 +107,7 @@ function applyRhythm() {
 
 function toggleRhythm() {
   if (!rhythmEligible || !petReady || isQuitting) return;
-  rhythmEnabled = !rhythmEnabled;
+  rhythmEnabled = rhythmFailed || !rhythmEnabled;
   applyRhythm();
   updateTrayMenu();
 }
@@ -204,7 +212,7 @@ function updateTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
   const items = [{ label: '显示小屋', click: restoreAndFocusRoom }];
   if (rhythmEligible && petReady) {
-    items.push({ label: '跟随系统声音律动', type: 'checkbox', checked: rhythmEnabled, click: toggleRhythm });
+    items.push({ label: '跟随系统声音律动', type: 'checkbox', checked: rhythmEnabled && !rhythmFailed, click: toggleRhythm });
   }
   items.push({ type: 'separator' }, { label: '退出', click: () => void gracefulQuit() });
   tray.setContextMenu(Menu.buildFromTemplate(items));
@@ -224,7 +232,8 @@ function minimizeToTray() {
     }
     // macOS keeps the native minimized window available from the Dock.
     if (!isMac) roomWindow.hide();
-  } catch {
+  } catch (error) {
+    console.warn('Could not create the OneJelly tray menu:', error.message);
     removeTray();
     // A missing shell icon should leave the normal taskbar minimize path intact.
   }
@@ -235,7 +244,7 @@ function restoreAndFocusRoom() {
   if (isMac && app.isHidden()) app.show();
   setRoomHidden(false);
   if (roomWindow.isMinimized()) roomWindow.restore();
-  if (!roomWindow.isVisible()) roomWindow.show();
+  if (isMac || !roomWindow.isVisible()) roomWindow.show();
   roomWindow.focus();
   removeTray();
 }

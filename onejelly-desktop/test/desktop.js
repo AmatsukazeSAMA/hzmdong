@@ -59,6 +59,14 @@ Tray.prototype.setContextMenu = function (next) {
 };
 
 let room, pet, earlyShow = false, petShows = 0;
+const shown = new WeakSet();
+const events = [];
+// On macOS, show/hide reflect AppKit occlusion changes. Wait for a presented
+// frame before minimizing instead of racing the initial window animation.
+function visible(win) {
+  if (!win || win.isDestroyed() || win.isMinimized()) return false;
+  return isMac ? shown.has(win) : win.isVisible();
+}
 const js = code => room.webContents.executeJavaScript(code);
 const petJs = code => pet.webContents.executeJavaScript(code);
 async function until(predicate, message) {
@@ -67,6 +75,11 @@ async function until(predicate, message) {
     if (await predicate()) return;
     await sleep(20);
   }
+  console.error('Desktop state', {
+    roomVisible: visible(room), minimized: room?.isMinimized(), focused: room?.isFocused(),
+    menu: !!menu, tray: !!icon && !icon.isDestroyed(), petVisible: visible(pet),
+    events: events.slice(-20)
+  });
   throw new Error('Timed out: ' + message);
 }
 
@@ -88,12 +101,12 @@ async function minimize() {
 }
 
 async function restored() {
-  await until(() => room.isVisible() && !room.isMinimized() && icon.isDestroyed(), 'restore room');
+  await until(() => visible(room) && icon.isDestroyed(), 'restore room');
   await until(() => js('!appAway&&frameRequest'), 'resume room');
 }
 
 async function test() {
-  await until(() => room?.isVisible(), 'first room paint');
+  await until(() => visible(room), 'first room paint');
   assert.equal(app.getName(), 'OneJelly');
   assert.equal(app.getPath('userData'), profile);
   assert.equal(path.basename(callbacks.executable), isMac ? 'OneJellyAudio' : 'OneJellyAudio.exe');
@@ -106,6 +119,13 @@ async function test() {
   await js(`g=fresh(); g.stage='name'; g.name='桃冻'; g.gender=0; g.music=false;
     arrive(g,Date.now()); settle('rug',true); pet.untilWake=Date.now()+3600000;
     pet.nextAct=pet.nextTalk=t+3600000; redraw()`);
+  if (isMac) {
+    const template = createMenuBarIcon();
+    assert.equal(template.isEmpty(), false);
+    assert.ok(template.isTemplateImage());
+    assert.deepEqual(template.getSize(), { width: 18, height: 18 });
+    assert.ok(Menu.getApplicationMenu().items.length > 0);
+  }
   await minimize();
   assert.deepEqual(menu.items.filter(i => i.label).map(i => i.label), ['显示小屋', '退出']);
   if (isMac) menu.items[0].click();
@@ -114,10 +134,6 @@ async function test() {
   console.log('PASS delayed startup and tray restore');
 
   if (isMac) {
-    const template = createMenuBarIcon();
-    assert.ok(template.isTemplateImage());
-    assert.deepEqual(template.getSize(), { width: 18, height: 18 });
-    assert.ok(Menu.getApplicationMenu().items.length > 0);
     await minimize();
     app.emit('activate', {}, true);
     await restored();
@@ -135,7 +151,7 @@ async function test() {
 
   for (const opts of ['{fromDrag:true,anchor:{x:42,y:76}}', '{fromDrag:false}']) {
     await js('takeOutside(' + opts + ')');
-    await until(() => !pet.isDestroyed() && pet.isVisible(), 'non-keyboard trip');
+    await until(() => visible(pet), 'non-keyboard trip');
     await key(room, 'r');
     await sleep(50);
     assert.equal(starts, 0, 'drag and bridge trips must not start the listener');
@@ -144,7 +160,7 @@ async function test() {
     await until(() => pet.isDestroyed(), 'non-keyboard recall');
   }
   await key(room, 'd');
-  await until(() => !pet.isDestroyed() && pet.isVisible(), 'D opens desktop pet');
+  await until(() => visible(pet), 'D opens desktop pet');
   if (isMac) assert.equal(pet.isVisibleOnAllWorkspaces(), true);
   if (hasAudio) {
     await until(() => listening, 'D opens audio');
@@ -157,10 +173,17 @@ async function test() {
     await until(() => listening, 'desk R restarts audio');
   }
   await minimize();
-  assert.equal(pet.isVisible(), true);
+  assert.equal(visible(pet), true);
   const rhythmItem = () => menu.items.find(item => item.type === 'checkbox');
   if (hasAudio) {
     assert.equal(rhythmItem().checked, true);
+    callbacks.onStatus('unavailable'); // The helper is still reconnecting.
+    assert.equal(rhythmItem().checked, true);
+    listening = false;
+    callbacks.onFailure(); // A denied permission stops the process.
+    assert.equal(rhythmItem().checked, false);
+    await key(pet, 'r');
+    await until(() => listening && rhythmItem().checked, 'one R retries after denial');
     rhythmItem().click();
     assert.equal(listening, false);
     rhythmItem().click();
@@ -191,7 +214,7 @@ async function test() {
   console.log('PASS fast drag, blur, recall from tray and listener shutdown');
 
   await key(room, 'd');
-  await until(() => !pet.isDestroyed() && pet.isVisible() && listening === hasAudio, 'reopen');
+  await until(() => visible(pet) && listening === hasAudio, 'reopen');
   pet.destroy();
   await until(() => !listening && js('!away'), 'external close');
   await minimize();
@@ -199,7 +222,14 @@ async function test() {
   menu.items.find(i => i.label === '退出').click();
 }
 
+app.on('activate', () => events.push('activate'));
 app.on('browser-window-created', (_, win) => {
+  const name = room ? 'pet' : 'room';
+  win.on('show', () => shown.add(win));
+  win.on('hide', () => shown.delete(win));
+  for (const type of ['show', 'hide', 'focus', 'blur', 'minimize', 'restore']) {
+    win.on(type, () => events.push(name + ':' + type));
+  }
   if (!room) {
     room = win;
     room.once('show', () => { earlyShow = !loaded; });

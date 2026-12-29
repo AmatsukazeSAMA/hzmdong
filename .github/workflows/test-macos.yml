@@ -21,7 +21,7 @@ jobs:
       matrix:
         include:
           - name: Apple Silicon
-            os: macos-26
+            os: macos-15
             arch: arm64
             cpu: arm64
           - name: Intel
@@ -42,6 +42,7 @@ jobs:
           architecture: ${{ matrix.arch }}
           package-manager-cache: false
       - name: Verify native host and install locked dependencies
+        id: install
         run: |
           sw_vers
           uname -m
@@ -56,12 +57,18 @@ jobs:
           npm run test:unit
           npm --prefix mcp-server test
       - name: Room, sketchbook and pointer input
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:room
       - name: Native windows, menu bar, drag and D-only rhythm
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:desktop
       - name: Build the app and disk image locally
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run build
       - name: Verify the disk image, app signature and helper architecture
+        id: verify
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           images=(dist/*.dmg)
           test "${#images[@]}" = 1
@@ -81,12 +88,19 @@ jobs:
           done
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --verify --strict --verbose=2 "$helper"
+          lipo "$helper" -verify_arch arm64 x86_64
+          # No --listen argument: exercise the real loader without opening a tap.
+          status=0
+          "$helper" || status=$?
+          test "$status" = 1
           echo "ONEJELLY_TEST_APP=$app" >> "$GITHUB_ENV"
       - name: Play through the installed app and check repeated handoffs
+        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         env:
           ONEJELLY_SCREENSHOTS: ${{ runner.temp }}/onejelly-screens
         run: node test/e2e.js "$ONEJELLY_TEST_APP"
       - name: Check optional MCP against the installed app
+        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
         run: node mcp-server/desktop.test.js "$ONEJELLY_TEST_APP"
       - name: Keep only game-window screenshots
         if: ${{ !cancelled() }}
@@ -96,3 +110,28 @@ jobs:
           path: ${{ runner.temp }}/onejelly-screens/*.png
           retention-days: 3
           if-no-files-found: warn
+
+  windows:
+    name: Windows regression (x64)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: onejelly-desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm --prefix mcp-server ci --ignore-scripts
+      - run: npm run test:unit
+      - run: npm --prefix mcp-server test
+      - run: npm run test:room
+      - run: npm run test:desktop
+      - run: npm run build:dir
+      - run: node test/e2e.js dist/win-unpacked/OneJelly.exe
+      - run: node mcp-server/desktop.test.js dist/win-unpacked/OneJelly.exe

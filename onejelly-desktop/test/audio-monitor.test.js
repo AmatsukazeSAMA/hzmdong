@@ -13,7 +13,7 @@ function packet(...bands) {
 }
 
 function fixture() {
-  const children = [], statuses = [], levels = [];
+  const children = [], statuses = [], levels = [], failures = [];
   const monitor = createAudioMonitor({
     executable: 'helper.exe',
     spawnProcess(command, args, options) {
@@ -29,9 +29,10 @@ function fixture() {
       return child;
     },
     onStatus: s => statuses.push(s),
+    onFailure: () => failures.push('stopped'),
     onLevels: v => levels.push(v)
   });
-  return { monitor, children, statuses, levels };
+  return { monitor, children, statuses, levels, failures };
 }
 
 test('partial and batched packets, silence, device disconnect and reconnect', () => {
@@ -52,6 +53,20 @@ test('partial and batched packets, silence, device disconnect and reconnect', ()
   monitor.stop();
   assert.ok(child.stdin.writableEnded);
   child.emit('close');
+});
+
+test('only an unexpected exit needs a retry, even if the last packet was unavailable', () => {
+  const { monitor, children, statuses, failures } = fixture();
+  monitor.start();
+  children[0].stdout.write(packet(0, 0, 0, -1));
+  assert.equal(failures.length, 0);
+  children[0].emit('close');
+  assert.deepEqual(statuses, ['unavailable']);
+  assert.equal(failures.length, 1);
+  monitor.start();
+  monitor.stop();
+  children[1].emit('close');
+  assert.equal(failures.length, 1);
 });
 
 test('old process cannot affect the next trip, even with delayed events', () => {

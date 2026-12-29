@@ -23,10 +23,12 @@ function compileAudio(target, additionalArgs = []) {
 
 function compileMacAudio(target, source = path.join(root, 'src', 'audio', 'PlaybackMeter.mm')) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  const arch = process.arch === 'x64' ? 'x86_64' : process.arch;
+  // Keep the small helper runnable even when the chosen package arch differs
+  // from the Node executable doing the build (e.g. Node running under Rosetta).
   execFileSync('/usr/bin/xcrun', [
     '--sdk', 'macosx', 'clang++', '-std=c++17', '-fobjc-arc', '-fblocks', '-O2',
-    '-mmacosx-version-min=14.2', '-arch', arch, '-framework', 'Foundation',
+    '-mmacosx-version-min=14.2', '-arch', 'arm64', '-arch', 'x86_64',
+    '-framework', 'Foundation',
     '-framework', 'CoreAudio', source, '-o', target
   ], { cwd: root, stdio: 'inherit' });
 }

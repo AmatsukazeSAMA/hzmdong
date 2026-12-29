@@ -10,7 +10,6 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
-const { launchApp, waitForTarget, CdpClient, waitForExit, safeCleanup } = require('../test/electronDriver');
 
 async function debugPort() {
   const server = net.createServer().listen(0, '127.0.0.1');
@@ -22,6 +21,9 @@ async function debugPort() {
 
 async function run() {
   assert.ok(process.argv[2], 'Pass the path to OneJelly.app or OneJelly.exe');
+  const { targetExe, isPackagedExe, launchApp, waitForTarget, CdpClient, waitForExit, safeCleanup } =
+    require('../test/electronDriver');
+  assert.ok(isPackagedExe && fs.statSync(targetExe).isFile(), 'Expected the packaged OneJelly executable');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'OneJelly MCP-'));
   const mac = process.platform === 'darwin';
   const appData = mac ? path.join(home, 'Library', 'Application Support') : home;
@@ -66,14 +68,17 @@ async function run() {
           assert.equal((await call('state')).state.room.lamp, on);
           console.log('PASS stdio discovery, state query and lamp control in packaged app');
         }
-        await room.eval('window.close()').catch(() => {});
-        assert.equal(await waitForExit(child), 0);
-        assert.equal(fs.existsSync(discovery), false);
-        assert.equal((await call('state')).error, 'bridge-unavailable');
       } finally {
-        await room?.close();
-        if (child.exitCode === null && child.signalCode === null) child.kill();
+        if (room) {
+          await room.eval('window.close()').catch(() => {});
+          await room.close();
+          assert.equal(await waitForExit(child), 0);
+        } else if (child.exitCode === null && child.signalCode === null) {
+          child.kill();
+        }
       }
+      assert.equal(fs.existsSync(discovery), false);
+      assert.equal((await call('state')).error, 'bridge-unavailable');
     }
     console.log('PASS bridge removed after graceful shutdown');
   } finally {

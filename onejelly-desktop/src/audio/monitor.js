@@ -7,7 +7,7 @@ const { spawn } = require('node:child_process');
 const FRAME_BYTES = 16;
 const SILENT = Object.freeze({ bass: 0, mid: 0, high: 0, level: 0 });
 
-function createAudioMonitor({ executable, onLevels, onStatus, spawnProcess = spawn }) {
+function createAudioMonitor({ executable, onLevels, onStatus, onFailure, spawnProcess = spawn }) {
   let active = null;
 
   function stop() {
@@ -32,6 +32,7 @@ function createAudioMonitor({ executable, onLevels, onStatus, spawnProcess = spa
       });
     } catch {
       onStatus('unavailable');
+      onFailure?.();
       return;
     }
     active = child;
@@ -49,6 +50,7 @@ function createAudioMonitor({ executable, onLevels, onStatus, spawnProcess = spa
       if (active !== child) return;
       stop();
       publish('unavailable');
+      onFailure?.();
     }
 
     child.on('error', failed);
@@ -58,6 +60,7 @@ function createAudioMonitor({ executable, onLevels, onStatus, spawnProcess = spa
       if (active !== child) return;
       active = null;
       publish('unavailable');
+      onFailure?.();
     });
     child.stdout.on('data', chunk => {
       if (active !== child) return;
