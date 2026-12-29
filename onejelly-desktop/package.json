@@ -19,13 +19,14 @@
     "build:dir": "electron-builder --win --x64 --dir"
   },
   "devDependencies": {
-    "electron": "^38.8.6",
+    "electron": "^45.8.2",
     "electron-builder": "^26.0.12"
   },
   "build": {
     "appId": "com.onejelly.desktop",
     "productName": "OneJelly",
     "asar": true,
+    "afterPack": "scripts/after-pack.js",
     "directories": {
       "buildResources": "build",
       "output": "dist"

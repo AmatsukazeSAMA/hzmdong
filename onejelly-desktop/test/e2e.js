@@ -7,8 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const APP_ROOT = path.resolve(__dirname, '..');
-const DEFAULT_EXE = path.join(APP_ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
-const targetExe = process.argv[2] ? path.resolve(process.argv[2]) : DEFAULT_EXE;
+// Electron now installs the development binary on first use.
+const targetExe = process.argv[2] ? path.resolve(process.argv[2]) : require('electron');
 const isPackagedExe = path.basename(targetExe).toLowerCase() !== 'electron.exe';
 
 function sleep(ms) {
