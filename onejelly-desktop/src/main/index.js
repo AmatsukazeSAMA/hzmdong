@@ -19,6 +19,7 @@ const {
 const APP_ID = 'com.onejelly.desktop';
 const APP_NAME = 'OneJelly';
 const OPEN_TIMEOUT_MS = 6000;
+const MAC_SUBSCRIBE_TIMEOUT_MS = 2500;
 const QUIT_WAIT_MS = 2500;
 const isMac = process.platform === 'darwin';
 const systemAudioSupported = !app.commandLine.hasSwitch('disable-system-audio') &&
@@ -59,7 +60,7 @@ let petSubscribed = false;
 let petPainted = false;
 let petReady = false;
 let petIgnoringMouse = true;
-let intentionalPetClose = false;
+let subscribeTimer = null;
 let openTimer = null;
 let paintTimer = null;
 let dragAnchor = null;
@@ -160,6 +161,8 @@ function sanitizePetState(raw) {
 }
 
 function clearOpenTimer() {
+  clearTimeout(subscribeTimer);
+  subscribeTimer = null;
   clearTimeout(openTimer);
   clearTimeout(paintTimer);
   openTimer = null;
@@ -188,7 +191,7 @@ function sendToPet(channel, payload) {
   }
 }
 
-function destroyPetWindow(intentional = true) {
+function destroyPetWindow() {
   endRhythm();
   clearOpenTimer();
   dragAnchor = null;
@@ -200,7 +203,6 @@ function destroyPetWindow(intentional = true) {
   if (!petWindow) return;
   const win = petWindow;
   petWindow = null;
-  intentionalPetClose = intentional;
   if (!win.isDestroyed()) {
     try {
       win.destroy();
@@ -208,7 +210,6 @@ function destroyPetWindow(intentional = true) {
       // Ignore already-destroyed errors.
     }
   }
-  intentionalPetClose = false;
 }
 
 function setRoomHidden(hidden) {
@@ -336,7 +337,7 @@ function createRoomWindow() {
 
   roomWindow.on('closed', () => {
     roomTray.remove();
-    destroyPetWindow(true);
+    destroyPetWindow();
     roomWindow = null;
   });
 
@@ -364,7 +365,7 @@ function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
   }
 
   // Cancel any existing pet window or in-flight open cleanly.
-  destroyPetWindow(true);
+  destroyPetWindow();
 
   activeTripId = tripId;
   petReady = false;
@@ -393,6 +394,16 @@ function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
     height: PET_WIN_H
   }), displays, primaryDisplay);
 
+  return createPetPanel({
+    tripId, initialBounds,
+    allowRhythm: systemAudioSupported && fromKey === true && !fromDrag
+  });
+}
+
+// Preserve the gesture, location and hard deadline across at most one Mac
+// renderer replacement. The snapshot stays live in latestPetState.
+function createPetPanel(trip, existingDeadline = null) {
+  const { tripId, initialBounds, allowRhythm } = trip;
   let created;
   try {
     created = new BrowserWindow({
@@ -434,7 +445,7 @@ function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
   }
 
   petWindow = created;
-  rhythmEligible = systemAudioSupported && fromKey === true && !fromDrag;
+  rhythmEligible = allowRhythm;
   if (!isMac) created.removeMenu();
   created.setAlwaysOnTop(true, 'floating');
   lockDownWebContents(created.webContents);
@@ -443,7 +454,7 @@ function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
     if (petWindow !== created || activeTripId !== tripId) return;
     const wasReady = petPainted;
     activeTripId = 0;
-    destroyPetWindow(true);
+    destroyPetWindow();
     if (wasReady) {
       sendToRoom('desk:returned', { tripId, revealRoom: false, reason });
     } else {
@@ -451,10 +462,28 @@ function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
     }
   };
 
+  const deadline = existingDeadline ?? performance.now() + OPEN_TIMEOUT_MS;
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) {
+    handleFailure('timeout-subscribe');
+    return { ok: false, error: 'timeout-subscribe' };
+  }
   openTimer = setTimeout(() => {
     const phase = petPainted ? 'present' : petHitMask ? 'ready' : petSubscribed ? 'paint' : 'subscribe';
     handleFailure('timeout-' + phase);
-  }, OPEN_TIMEOUT_MS);
+  }, remaining);
+
+  if (isMac && existingDeadline === null) {
+    // A hidden panel can stall before its preload subscribes. It has not
+    // painted, been shown, or started an audio session at this point.
+    subscribeTimer = setTimeout(() => {
+      if (isQuitting || petWindow !== created || activeTripId !== tripId ||
+          created.isDestroyed() || petSubscribed) return;
+      if (performance.now() >= deadline) return handleFailure('timeout-subscribe');
+      destroyPetWindow();
+      if (!isQuitting && activeTripId === tripId) createPetPanel(trip, deadline);
+    }, MAC_SUBSCRIBE_TIMEOUT_MS);
+  }
 
   created.webContents.on('preload-error', () => handleFailure('preload-error'));
   created.webContents.on('did-fail-load', (_ev, errorCode, errorDescription) => {
@@ -466,21 +495,12 @@ function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
   });
 
   created.on('closed', () => {
-    const wasIntentional = intentionalPetClose;
-    const closedTripId = activeTripId;
-    if (petWindow === created) {
-      endRhythm();
-      clearOpenTimer();
-      petWindow = null;
-      dragAnchor = null;
-      petPainted = false;
-      petReady = false;
-      petIgnoringMouse = true;
-      activeTripId = 0;
-    }
-    if (!wasIntentional && closedTripId === tripId && !isQuitting) {
-      sendToRoom('desk:returned', { tripId, revealRoom: false, reason: 'closed' });
-    }
+    // A retired panel may close after its replacement took the same trip ID.
+    if (petWindow !== created || activeTripId !== tripId) return;
+    petWindow = null;
+    activeTripId = 0;
+    destroyPetWindow();
+    if (!isQuitting) sendToRoom('desk:returned', { tripId, revealRoom: false, reason: 'closed' });
   });
 
   created.loadFile(path.join(__dirname, '..', 'renderer', 'pet.html')).catch((err) => {
@@ -623,7 +643,7 @@ async function gracefulQuit({ skipRenderer = false } = {}) {
   roomTray.remove();
   stopBackgroundTimers();
   activeTripId = 0;
-  destroyPetWindow(true);
+  destroyPetWindow();
   for (const { resolve } of pendingBridgeReqs.values()) {
     resolve({ ok: false, error: 'app-quitting' });
   }
@@ -716,7 +736,7 @@ function registerIpc() {
     const tripId = payload?.tripId;
     if (!tripId || tripId === activeTripId) {
       activeTripId = 0;
-      destroyPetWindow(true);
+      destroyPetWindow();
     }
   });
 
@@ -725,7 +745,7 @@ function registerIpc() {
     const tripId = payload?.tripId;
     if (!tripId || tripId === activeTripId) {
       activeTripId = 0;
-      destroyPetWindow(true);
+      destroyPetWindow();
     }
   });
 
@@ -760,6 +780,8 @@ function registerIpc() {
   // initial snapshot. Late messages from a cancelled panel have no effect.
   ipcMain.on('pet:subscribed', (event) => {
     if (!isFromPet(event) || isQuitting || petSubscribed || !activeTripId) return;
+    clearTimeout(subscribeTimer);
+    subscribeTimer = null;
     petSubscribed = true;
     sendToPet('pet:state', { tripId: activeTripId, state: latestPetState });
   });
@@ -852,7 +874,7 @@ function registerIpc() {
     if (!isFromPet(event)) return;
     const tripId = activeTripId;
     activeTripId = 0;
-    destroyPetWindow(true);
+    destroyPetWindow();
     restoreAndFocusRoom();
     sendToRoom('desk:returned', { tripId, revealRoom: true, reason: 'recall' });
   });

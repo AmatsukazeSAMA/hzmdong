@@ -18,6 +18,14 @@ if (!isMac && process.platform !== 'win32') {
   process.exit(0);
 }
 
+let reachedTrayQuit = false;
+app.once('before-quit', () => {
+  if (!reachedTrayQuit) {
+    console.error('Desktop test exited before reaching the tray quit check');
+    app.exit(1);
+  }
+});
+
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'jelly-desktop-'));
 app.setPath('userData', profile);
 const hasAudio = !app.commandLine.hasSwitch('disable-system-audio') &&
@@ -118,6 +126,70 @@ async function restored() {
   await until(() => js('!appAway&&frameRequest'), 'resume room', transitionTimeout);
 }
 
+// Lose the first subscription without simulating the replacement renderer.
+// The second panel has to boot, draw and complete the real room handshake.
+async function checkMacSubscriptionRecovery() {
+  const handlers = ipcMain.listeners('pet:subscribed');
+  assert.equal(handlers.length, 1);
+  const panels = [];
+  const track = (_event, win) => panels.push(win);
+  let dropped = 0;
+  let dropAll = false;
+  function intercept(event) {
+    if (dropAll || !dropped) {
+      dropped++;
+      return;
+    }
+    handlers[0](event);
+  }
+  const shownBefore = petShows;
+  const audioBefore = starts;
+  app.on('browser-window-created', track);
+  ipcMain.off('pet:subscribed', handlers[0]);
+  ipcMain.on('pet:subscribed', intercept);
+  try {
+    const tripId = await js('nextTripId');
+    await key(room, 'd');
+    await until(() => visible(pet) && js("away === 'electron'"), 'replacement after lost subscription', 12000);
+    assert.equal(dropped, 1);
+    assert.equal(panels.length, 2);
+    assert.ok(panels[0].isDestroyed());
+    assert.equal(pet, panels[1]);
+    assert.equal(await petJs('petTripId'), tripId);
+    assert.equal(petShows, shownBefore + 1);
+    assert.equal(starts, audioBefore + Number(hasAudio));
+    await key(room, 'd');
+    await until(() => pet.isDestroyed() && !listening && js('!away && !pendingTrip'), 'recall replacement');
+
+    dropAll = true;
+    await key(room, 'd');
+    await until(() => dropped >= 2, 'intercept before cancellation');
+    await key(room, 'd');
+    await until(() => pet.isDestroyed() && js('!away && !pendingTrip'), 'cancel pending panel');
+    await sleep(2800);
+    assert.equal(panels.length, 3, 'a cancelled panel must not be recreated');
+
+    const expected = await js(`(() => {
+      window.handoffFailures = [];
+      oneJellyRoom.onDeskFailed(({ tripId, reason }) => handoffFailures.push([tripId, reason]));
+      return nextTripId;
+    })()`);
+    const start = performance.now();
+    await key(room, 'd');
+    await until(() => js('handoffFailures.length && !away && !pendingTrip'), 'double subscription loss', 12000);
+    assert.deepEqual(await js('handoffFailures'), [[expected, 'timeout-subscribe']]);
+    assert.equal(panels.length, 5, 'only one replacement per trip');
+    assert.ok(panels.every(win => win.isDestroyed()));
+    assert.equal(petShows, shownBefore + 1);
+    assert.equal(starts, audioBefore + Number(hasAudio));
+    console.log('PASS Mac subscription recovery, cancellation and bounded failure', Math.round(performance.now() - start), 'ms');
+  } finally {
+    app.off('browser-window-created', track);
+    ipcMain.off('pet:subscribed', intercept);
+    ipcMain.on('pet:subscribed', handlers[0]);
+  }
+}
+
 async function test() {
   await until(() => visible(room), 'first room paint');
   assert.equal(app.getName(), 'OneJelly');
@@ -200,6 +272,7 @@ async function test() {
     await key(room, 'd');
     await until(() => pet.isDestroyed(), 'non-keyboard recall');
   }
+  if (isMac) await checkMacSubscriptionRecovery();
   await key(room, 'd');
   await until(() => visible(pet), 'D opens desktop pet');
   if (isMac) assert.equal(pet.isVisibleOnAllWorkspaces(), true);
@@ -259,6 +332,7 @@ async function test() {
   pet.destroy();
   await until(() => !listening && js('!away'), 'external close');
   await minimize();
+  reachedTrayQuit = true;
   console.log('PASS external close and tray quit');
   roomTray.menu.items.find(i => i.label === '退出').click();
 }

@@ -89,12 +89,15 @@ function makeLiveSave(overrides = {}) {
   };
 }
 
-async function cleanupProfile(child, userData) {
+async function cleanupProfile(child, userData, failures) {
   try {
     if (child.pid && child.exitCode === null && child.signalCode === null) {
       child.kill();
       await waitForExit(child, 3000);
     }
+  } catch (error) {
+    // Cleanup should not mask the original failing assertion.
+    failures.push(new Error('Failed to stop the test application', { cause: error }));
   } finally {
     await safeCleanup(userData);
   }
@@ -110,7 +113,7 @@ async function runTests() {
   async function group(name, run) {
     console.log('E2E group:', name);
     try {
-      await run();
+      await run(await debugPort());
     } catch (error) {
       console.error('FAILED', name, error);
       failures.push(new Error(name, { cause: error }));
@@ -122,9 +125,8 @@ async function runTests() {
     console.log(`${ok ? 'PASS' : 'FAIL'}: ${name}${detail ? ' - ' + detail : ''}`);
   };
 
-  await group('Gameplay and save reload', async () => {
+  await group('Gameplay and save reload', async (port) => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-core-'));
-    const port = await debugPort();
     let { child, getLogs } = launchApp(userData, port);
     try {
       const roomTarget = await waitForTarget(port, (t) => t.url.includes('room.html'));
@@ -211,15 +213,14 @@ async function runTests() {
       console.error('TEST FAILED LOGS:\n', getLogs());
       throw err;
     } finally {
-      await cleanupProfile(child, userData);
+      await cleanupProfile(child, userData, failures);
     }
   });
 
-  await group('Desktop interaction and repeated trips', async () => {
+  await group('Desktop interaction and repeated trips', async (port) => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-pet-'));
     fs.mkdirSync(path.join(userData, 'save'), { recursive: true });
     fs.writeFileSync(path.join(userData, 'save', 'room.json'), JSON.stringify(makeLiveSave()), 'utf8');
-    const port = await debugPort();
     const { child, getLogs } = launchApp(userData, port);
     try {
       const roomTarget = await waitForTarget(port, (t) => t.url.includes('room.html'));
@@ -464,15 +465,14 @@ async function runTests() {
       console.error('TEST FAILED LOGS:\n', getLogs());
       throw err;
     } finally {
-      await cleanupProfile(child, userData);
+      await cleanupProfile(child, userData, failures);
     }
   });
 
-  await group('Pomodoro, melt and single instance', async () => {
+  await group('Pomodoro, melt and single instance', async (port) => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-timer-'));
     fs.mkdirSync(path.join(userData, 'save'), { recursive: true });
     fs.writeFileSync(path.join(userData, 'save', 'room.json'), JSON.stringify(makeLiveSave()), 'utf8');
-    const port = await debugPort();
     const { child, getLogs } = launchApp(userData, port);
     try {
       const target = await waitForTarget(port, t => t.url.includes('room.html'));
@@ -530,17 +530,16 @@ async function runTests() {
       console.error('TEST FAILED LOGS:\n', getLogs());
       throw err;
     } finally {
-      await cleanupProfile(child, userData);
+      await cleanupProfile(child, userData, failures);
     }
   });
 
-  await group('Interrupted opening and retry', async () => {
+  await group('Interrupted opening and retry', async (port) => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-fail-'));
     fs.mkdirSync(path.join(userData, 'save'), { recursive: true });
     fs.writeFileSync(path.join(userData, 'save', 'room.json'), JSON.stringify(makeLiveSave({
       napUntil: Date.now() + 20 * 60000
     })), 'utf8');
-    const port = await debugPort();
     const { child, getLogs } = launchApp(userData, port, ['--simulate-pet-open-fail-once']);
     try {
       const roomTarget = await waitForTarget(port, (t) => t.url.includes('room.html'));
@@ -578,17 +577,16 @@ async function runTests() {
       console.error('TEST FAILED LOGS:\n', getLogs());
       throw err;
     } finally {
-      await cleanupProfile(child, userData);
+      await cleanupProfile(child, userData, failures);
     }
   });
 
-  await group('Save recovery', async () => {
+  await group('Save recovery', async (port) => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-corrupt-'));
     const saveDir = path.join(userData, 'save');
     fs.mkdirSync(saveDir, { recursive: true });
     fs.writeFileSync(path.join(saveDir, 'room.json'), '{not valid json!!!', 'utf8');
     fs.writeFileSync(path.join(saveDir, 'room.json.bak'), JSON.stringify(makeLiveSave({ name: '备冻', hue: 5 })), 'utf8');
-    const port = await debugPort();
     const { child, getLogs } = launchApp(userData, port);
     try {
       const roomTarget = await waitForTarget(port, (t) => t.url.includes('room.html'));
@@ -622,7 +620,7 @@ async function runTests() {
       console.error('TEST FAILED LOGS:\n', getLogs());
       throw err;
     } finally {
-      await cleanupProfile(child, userData);
+      await cleanupProfile(child, userData, failures);
     }
   });
 
