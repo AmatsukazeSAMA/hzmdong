@@ -20,5 +20,9 @@ contextBridge.exposeInMainWorld('oneJellyPet', Object.freeze({
   onRhythmStatus: (handler) => subscribe('rhythm:status', handler),
   toggleRhythm: () => ipcRenderer.send('rhythm:toggle'),
   recall: () => ipcRenderer.send('pet:recall'),
-  onState: (handler) => subscribe('pet:state', handler)
+  onState: (handler) => {
+    const unsubscribe = subscribe('pet:state', handler);
+    if (typeof handler === 'function') ipcRenderer.send('pet:subscribed');
+    return unsubscribe;
+  }
 }));

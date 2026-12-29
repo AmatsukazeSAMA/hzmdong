@@ -156,15 +156,16 @@ async function checkPetFirstPaint() {
   const wc = win.webContents;
   const js = code => wc.executeJavaScript(code);
   try {
+    const subscribed = once(ipcMain, 'pet:subscribed', { signal: AbortSignal.timeout(8000) });
     await win.loadFile(path.resolve(__dirname, '../src/renderer/pet.html'));
-    await js('window.requestAnimationFrame = () => 0; true');
+    assert.equal((await subscribed)[0].sender, wc);
+    await js('window.requestAnimationFrame = window.setTimeout = () => 0; true');
     const options = { signal: AbortSignal.timeout(4000) };
-    const signals = Promise.all([once(ipcMain, 'pet:mask', options), once(ipcMain, 'pet:ready', options)]);
+    const signal = once(ipcMain, 'pet:mask', options);
     wc.send('pet:state', { tripId: 42, state: { hue: 2, dirt: 0, name: '桃冻' } });
-    const [[maskEvent, mask], [readyEvent, { tripId }]] = await signals;
-    assert.equal(readyEvent.sender, wc);
+    const [maskEvent, mask] = await signal;
     assert.equal(maskEvent.sender, wc);
-    assert.equal(tripId, 42);
+    assert.equal(await js('petTripId'), 42);
     assert.equal(mask.length, Math.ceil(110 * 110 / 8));
     assert.equal(mask[0], 0);
     const center = 68 * 110 + 55;

@@ -2,7 +2,7 @@
 
 // Integration test with the real main process, windows, preload IPC and system menu.
 // Delay disk access and inject level data so this test needs no live audio source.
-const { app, Menu, screen } = require('electron');
+const { app, ipcMain, Menu, screen } = require('electron');
 const roomTray = require('../src/main/roomTray');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -162,6 +162,31 @@ async function test() {
   assert.equal(petShows, 0);
   await js('show("")');
 
+  // Cancel a loading panel and start its successor in the same JS turn.
+  // The old panel must neither present itself nor steal the new subscription.
+  // Withhold the animation acknowledgement for just this transition. A real
+  // painted mask is still required before the main process may present it.
+  const callbacksForFrame = ipcMain.listeners('pet:ready');
+  assert.equal(callbacksForFrame.length, 1);
+  ipcMain.off('pet:ready', callbacksForFrame[0]);
+  try {
+    const replacement = await js(`(() => {
+      takeOutside();
+      backHome();
+      takeOutside();
+      return pendingTrip.tripId;
+    })()`);
+    await until(() => visible(pet) && js("away === 'electron'"), 'immediate reopen');
+    assert.equal(await petJs('petTripId'), replacement);
+  } finally {
+    ipcMain.on('pet:ready', callbacksForFrame[0]);
+  }
+  assert.equal(petShows, 1);
+  assert.equal(starts, 0);
+  await key(room, 'd');
+  await until(() => pet.isDestroyed(), 'replacement recall');
+  console.log('PASS cancel and reopen in one turn without stale windows');
+
   for (const opts of ['{fromDrag:true,anchor:{x:42,y:76}}', '{fromDrag:false}']) {
     await js('takeOutside(' + opts + ')');
     await until(() => visible(pet), 'non-keyboard trip');
@@ -248,7 +273,7 @@ app.on('browser-window-created', (_, win) => {
     room.once('show', () => { earlyShow = !loaded; });
   } else {
     pet = win;
-    win.on('show', () => { petShows++; });
+    win.once('show', () => { petShows++; });
   }
 });
 setTimeout(() => app.exit(2), isMac ? 180000 : 45000).unref();

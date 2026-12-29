@@ -55,11 +55,13 @@ const PET_MASK_H = 110;
 const PET_MASK_BYTES = Math.ceil((PET_MASK_W * PET_MASK_H) / 8);
 
 let activeTripId = 0;
+let petSubscribed = false;
 let petPainted = false;
 let petReady = false;
 let petIgnoringMouse = true;
 let intentionalPetClose = false;
 let openTimer = null;
+let paintTimer = null;
 let dragAnchor = null;
 let latestPetState = null;
 let petHitMask = null;
@@ -158,10 +160,20 @@ function sanitizePetState(raw) {
 }
 
 function clearOpenTimer() {
-  if (openTimer) {
-    clearTimeout(openTimer);
-    openTimer = null;
-  }
+  clearTimeout(openTimer);
+  clearTimeout(paintTimer);
+  openTimer = null;
+  paintTimer = null;
+}
+
+function confirmPetPaint(win, tripId) {
+  if (isQuitting || !win || win !== petWindow || win.isDestroyed() ||
+      !tripId || tripId !== activeTripId || !petHitMask || petPainted) return;
+  clearTimeout(paintTimer);
+  paintTimer = null;
+  petPainted = true;
+  // The room still has to approve this exact trip before the panel can show.
+  sendToRoom('desk:ready', { tripId });
 }
 
 function sendToRoom(channel, payload) {
@@ -180,6 +192,7 @@ function destroyPetWindow(intentional = true) {
   endRhythm();
   clearOpenTimer();
   dragAnchor = null;
+  petSubscribed = false;
   petPainted = false;
   petReady = false;
   petIgnoringMouse = true;
@@ -439,20 +452,17 @@ function openPetWindow({ tripId, fromDrag, fromKey, anchor, state }) {
   };
 
   openTimer = setTimeout(() => {
-    handleFailure('timeout');
+    const phase = petPainted ? 'present' : petHitMask ? 'ready' : petSubscribed ? 'paint' : 'subscribe';
+    handleFailure('timeout-' + phase);
   }, OPEN_TIMEOUT_MS);
 
+  created.webContents.on('preload-error', () => handleFailure('preload-error'));
   created.webContents.on('did-fail-load', (_ev, errorCode, errorDescription) => {
     handleFailure(`load-failed:${errorCode}:${errorDescription}`);
   });
 
   created.webContents.on('render-process-gone', (_ev, details) => {
     handleFailure(`render-gone:${details?.reason || 'unknown'}`);
-  });
-
-  created.webContents.once('did-finish-load', () => {
-    if (petWindow !== created || activeTripId !== tripId || created.isDestroyed()) return;
-    sendToPet('pet:state', { tripId, state: latestPetState });
   });
 
   created.on('closed', () => {
@@ -746,11 +756,16 @@ function registerIpc() {
   });
 
   // Pet channels (pet -> main)
+  // Only the current panel, after subscribing to pet:state, can request its
+  // initial snapshot. Late messages from a cancelled panel have no effect.
+  ipcMain.on('pet:subscribed', (event) => {
+    if (!isFromPet(event) || isQuitting || petSubscribed || !activeTripId) return;
+    petSubscribed = true;
+    sendToPet('pet:state', { tripId: activeTripId, state: latestPetState });
+  });
+
   ipcMain.on('pet:ready', (event, payload) => {
-    if (!isFromPet(event) || petPainted || !activeTripId || payload?.tripId !== activeTripId) return;
-    petPainted = true;
-    // Let the room recheck the current trip before the transparent window is visible.
-    sendToRoom('desk:ready', { tripId: activeTripId });
+    if (isFromPet(event)) confirmPetPaint(petWindow, payload?.tripId);
   });
 
   ipcMain.on('desk:present', (event, payload) => {
@@ -775,12 +790,14 @@ function registerIpc() {
   });
 
   ipcMain.on('pet:mask', (event, packed) => {
-    if (!isFromPet(event)) return;
-    if (packed instanceof Uint8Array && packed.byteLength === PET_MASK_BYTES) {
-      petHitMask = new Uint8Array(packed);
-    } else if (Buffer.isBuffer(packed) && packed.byteLength === PET_MASK_BYTES) {
-      petHitMask = new Uint8Array(packed);
-    }
+    if (!isFromPet(event) || !petSubscribed) return;
+    if (!(packed instanceof Uint8Array || Buffer.isBuffer(packed)) || packed.byteLength !== PET_MASK_BYTES) return;
+    const first = !petHitMask;
+    petHitMask = new Uint8Array(packed);
+    // The mask is published after putImageData. If AppKit suspends both
+    // animation frames and timers on the hidden page, the main process
+    // can finish the handoff. A cancelled or replaced panel never qualifies.
+    if (first) paintTimer = setTimeout(confirmPetPaint, 200, petWindow, activeTripId);
   });
 
   ipcMain.on('pet:ignore-mouse', (event, payload) => {

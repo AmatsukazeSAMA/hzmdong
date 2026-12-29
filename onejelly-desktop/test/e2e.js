@@ -205,6 +205,18 @@ async function runTests() {
       await room.connect();
       await room.waitEval(`typeof gameStarted !== 'undefined' && gameStarted === true`);
 
+      // The error icon fades before a test timeout. Keep a short, trip-scoped
+      // IPC trace, without copying room state or a player's save.
+      await room.eval(`(() => {
+        window.tripEvents = [];
+        for (const type of ['onDeskReady', 'onDeskFailed', 'onDeskReturned']) {
+          oneJellyRoom[type](({ tripId, reason }) => {
+            tripEvents.push([type, tripId, reason, Math.round(performance.now())]);
+            if (tripEvents.length > 6) tripEvents.shift();
+          });
+        }
+      })()`);
+
       // Verify hiding in fridge blocks travel, then place pet on rug so canTravel() is true
       const hiddenBlocked = await room.eval(`(() => {
         settle('fridge', true);
@@ -364,15 +376,16 @@ async function runTests() {
       // failure so a rejected key can be distinguished from a stalled panel.
       async function expectTrip(open, index) {
         try {
-          await room.waitEval(open ? "away === 'electron'" : '!away && !pendingTrip', 6500);
+          const timeout = typeof index === 'number' ? 6500 : 10000;
+          await room.waitEval(open ? "away === 'electron'" : '!away && !pendingTrip', timeout);
         } catch (cause) {
           const state = await room.eval(`({
             away, nextTripId, pending: pendingTrip?.tripId, activeDeskTripId,
             canTravel: canTravel(), panel, dragging: !!drag, pinch: !!pinch, composing,
-            appAway, failed: room.deskFailedUntil > performance.now()
+            appAway, tripEvents
           })`);
           const count = (await fetchTargets(port)).filter(t => t.url.includes('pet.html')).length;
-          throw new Error(`Trip ${index + 1} ${open ? 'open' : 'close'} failed (${count} panels): ${JSON.stringify(state)}`, { cause });
+          throw new Error(`Trip ${typeof index === 'number' ? index + 1 : index} ${open ? 'open' : 'close'} failed (${count} panels): ${JSON.stringify(state)}`, { cause });
         }
       }
       for (let i = 0; i < 20; i++) {
@@ -390,12 +403,15 @@ async function runTests() {
       record('20 consecutive round trips (no duplicates or residual windows)', true);
 
       // Rapid double-D cancellation while opening
+      const rapidTrip = await room.eval('nextTripId');
       await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await sleep(15);
       await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await sleep(600);
+      assert.equal(await room.eval('nextTripId'), rapidTrip + 1, 'D must start one trip before cancellation');
+      assert.equal(await room.eval('pendingTrip'), null, 'Rapid D left a pending trip');
       assert.equal(await room.eval(`away`), null, 'Rapid D cancel must leave pet in room');
       assert.equal((await fetchTargets(port)).filter((t) => t.url.includes('pet.html')).length, 0, 'No orphan pet window after rapid cancel');
       record('Rapid consecutive D cancellation', true);
@@ -404,7 +420,7 @@ async function runTests() {
       await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       const petT2 = await waitForTarget(port, (t) => t.url.includes('pet.html'));
-      await room.waitEval("away === 'electron'");
+      await expectTrip(true, 'after rapid cancellation');
       const pet2 = new CdpClient(petT2.webSocketDebuggerUrl);
       await pet2.connect();
       await pet2.eval(`window.close()`).catch(() => {});
@@ -416,7 +432,7 @@ async function runTests() {
       // Pomodoro transition (25m work -> 5m break -> done single reward) while room hidden/minimized + pet active
       await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
-      await room.waitEval("away === 'electron'");
+      await expectTrip(true, 'after external close');
       const pomoRes = await room.eval(`(async () => {
         // Set study to 1 second before work->break transition
         g.study = { start: Date.now() - (FOCUS - 400), rest: false };

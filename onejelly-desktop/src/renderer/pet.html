@@ -581,7 +581,6 @@ function drawFrame(ms) {
   for (let i = 0; i < pixels.length; i++) {
     if ((pixels[i] >>> 24) > 0) jellyMask[i] = 1;
   }
-  syncMaskToMain(!readySent);
 
   const sy = scale * (1 - (jObj.squash || 0) * .21 + (jObj.stretch || 0) * .12);
   currentHeadYCss = (drawY - 27 * sy) * (CSS_H / H);
@@ -622,21 +621,13 @@ function drawFrame(ms) {
   }
 
   ctx.putImageData(frameData, 0, 0);
+  // The main process uses the first mask as proof that the bitmap is drawn.
+  syncMaskToMain(!readySent);
   updateTag(ms);
 
   if (!readySent && petTripId > 0) {
     readySent = true;
-    // A hidden macOS panel can stop getting animation frames. The complete
-    // bitmap and its hit mask are ready, so don't deadlock waiting for show.
-    let notified = false;
-    const present = () => {
-      if (notified) return;
-      notified = true;
-      clearTimeout(fallback);
-      window.oneJellyPet.notifyReady(petTripId);
-    };
-    const fallback = setTimeout(present, 200);
-    requestAnimationFrame(() => requestAnimationFrame(present));
+    requestAnimationFrame(() => requestAnimationFrame(() => window.oneJellyPet.notifyReady(petTripId)));
   }
 }
 
