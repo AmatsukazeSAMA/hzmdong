@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
-  targetExe, isPackagedExe, sleep, fetchTargets, waitForTarget, waitForNoTarget,
+  targetExe, isPackagedExe, sleep, debugPort, fetchTargets, waitForTarget, waitForNoTarget,
   CdpClient, launchApp, waitForExit, safeCleanup
 } = require('./electronDriver');
 
@@ -89,19 +89,43 @@ function makeLiveSave(overrides = {}) {
   };
 }
 
+async function cleanupProfile(child, userData) {
+  try {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await waitForExit(child, 3000);
+    }
+  } finally {
+    await safeCleanup(userData);
+  }
+}
+
 async function runTests() {
   console.log(`Running E2E against: ${targetExe} (packaged=${isPackagedExe})`);
   const results = [];
+  const failures = [];
+
+  // Keep independent scenarios running on this same machine. A failed group
+  // still makes the entire run fail, even when the remaining groups pass.
+  async function group(name, run) {
+    console.log('E2E group:', name);
+    try {
+      await run();
+    } catch (error) {
+      console.error('FAILED', name, error);
+      failures.push(new Error(name, { cause: error }));
+    }
+  }
+
   const record = (name, ok, detail = '') => {
     results.push({ name, ok, detail });
     console.log(`${ok ? 'PASS' : 'FAIL'}: ${name}${detail ? ' - ' + detail : ''}`);
   };
 
-  // --- TEST 1: Core gameplay, hatching, Chinese naming, feeding, cooking, bathing, letter, nap, persistence ---
-  {
+  await group('Gameplay and save reload', async () => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-core-'));
-    const port = 9241;
-    const { child, getLogs } = launchApp(userData, port);
+    const port = await debugPort();
+    let { child, getLogs } = launchApp(userData, port);
     try {
       const roomTarget = await waitForTarget(port, (t) => t.url.includes('room.html'));
       const room = new CdpClient(roomTarget.webSocketDebuggerUrl);
@@ -156,7 +180,7 @@ async function runTests() {
       assert.equal(code, 0);
 
       // Reopen and verify persistence
-      const { child: child2 } = launchApp(userData, port);
+      ({ child, getLogs } = launchApp(userData, port));
       const roomTarget2 = await waitForTarget(port, (t) => t.url.includes('room.html'));
       const room2 = new CdpClient(roomTarget2.webSocketDebuggerUrl);
       await room2.connect();
@@ -181,23 +205,21 @@ async function runTests() {
 
       await room2.eval(`window.close()`).catch(() => {});
       await room2.close();
-      await waitForExit(child2);
+      assert.equal(await waitForExit(child), 0);
       record('Core gameplay, Chinese naming, cooking, letter+nap, melt/next-gen, save reload', true);
     } catch (err) {
       console.error('TEST FAILED LOGS:\n', getLogs());
       throw err;
     } finally {
-      try { child.kill(); } catch {}
-      await safeCleanup(userData);
+      await cleanupProfile(child, userData);
     }
-  }
+  });
 
-  // --- TEST 2: Desktop pet handoff, transparency, hit-test, 20 round trips, drag/double-click/long-press, rapid D, close pet ---
-  {
+  await group('Desktop interaction and repeated trips', async () => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-pet-'));
     fs.mkdirSync(path.join(userData, 'save'), { recursive: true });
     fs.writeFileSync(path.join(userData, 'save', 'room.json'), JSON.stringify(makeLiveSave()), 'utf8');
-    const port = 9242;
+    const port = await debugPort();
     const { child, getLogs } = launchApp(userData, port);
     try {
       const roomTarget = await waitForTarget(port, (t) => t.url.includes('room.html'));
@@ -409,7 +431,9 @@ async function runTests() {
       await sleep(15);
       await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
-      await sleep(600);
+      await room.waitEval('!pendingTrip && !away');
+      await waitForNoTarget(port, t => t.url.includes('pet.html'));
+      await sleep(600); // Also catch a late panel appearing after the cancellation.
       assert.equal(await room.eval('nextTripId'), rapidTrip + 1, 'D must start one trip before cancellation');
       assert.equal(await room.eval('pendingTrip'), null, 'Rapid D left a pending trip');
       assert.equal(await room.eval(`away`), null, 'Rapid D cancel must leave pet in room');
@@ -427,12 +451,40 @@ async function runTests() {
       await pet2.close();
       await waitForNoTarget(port, (t) => t.url.includes('pet.html'));
       await room.waitEval("!away");
-      record('Closing pet window externally returns pet safely to room', true);
-
-      // Pomodoro transition (25m work -> 5m break -> done single reward) while room hidden/minimized + pet active
+      // The next D must still succeed after the operating system closed the panel.
       await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await expectTrip(true, 'after external close');
+      record('Closing pet window externally returns pet safely to room', true);
+
+      await room.eval(`window.close()`).catch(() => {});
+      await room.close();
+      assert.equal(await waitForExit(child), 0);
+    } catch (err) {
+      console.error('TEST FAILED LOGS:\n', getLogs());
+      throw err;
+    } finally {
+      await cleanupProfile(child, userData);
+    }
+  });
+
+  await group('Pomodoro, melt and single instance', async () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-timer-'));
+    fs.mkdirSync(path.join(userData, 'save'), { recursive: true });
+    fs.writeFileSync(path.join(userData, 'save', 'room.json'), JSON.stringify(makeLiveSave()), 'utf8');
+    const port = await debugPort();
+    const { child, getLogs } = launchApp(userData, port);
+    try {
+      const target = await waitForTarget(port, t => t.url.includes('room.html'));
+      const room = new CdpClient(target.webSocketDebuggerUrl);
+      await room.connect();
+      await room.waitEval("typeof gameStarted !== 'undefined' && gameStarted");
+      assert.equal(await room.eval("settle('rug', true); canTravel()"), true);
+
+      // Pomodoro transition while the pet is on the desktop.
+      await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
+      await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
+      await room.waitEval("away === 'electron'");
       const pomoRes = await room.eval(`(async () => {
         // Set study to 1 second before work->break transition
         g.study = { start: Date.now() - (FOCUS - 400), rest: false };
@@ -466,32 +518,30 @@ async function runTests() {
       record('Melting while away closes desktop pet and preserves gone state', true);
 
       // Single-instance check: launching second instance exits immediately
-      const { child: second } = launchApp(userData, port + 50);
+      const { child: second } = launchApp(userData, await debugPort());
       const secondCode = await waitForExit(second, 25000);
       assert.equal(secondCode, 0, 'Second instance must exit cleanly');
       record('Single instance lock activates original and exits duplicate', true);
 
       await room.eval(`window.close()`).catch(() => {});
       await room.close();
-      await waitForExit(child);
+      assert.equal(await waitForExit(child), 0);
     } catch (err) {
       console.error('TEST FAILED LOGS:\n', getLogs());
       throw err;
     } finally {
-      try { child.kill(); } catch {}
-      await safeCleanup(userData);
+      await cleanupProfile(child, userData);
     }
-  }
+  });
 
-  // --- TEST 3: Open failure preserves position & sleep state, allows retry ---
-  {
+  await group('Interrupted opening and retry', async () => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-fail-'));
     fs.mkdirSync(path.join(userData, 'save'), { recursive: true });
     fs.writeFileSync(path.join(userData, 'save', 'room.json'), JSON.stringify(makeLiveSave({
       napUntil: Date.now() + 20 * 60000
     })), 'utf8');
-    const port = 9243;
-    const { child } = launchApp(userData, port, ['--simulate-pet-open-fail-once']);
+    const port = await debugPort();
+    const { child, getLogs } = launchApp(userData, port, ['--simulate-pet-open-fail-once']);
     try {
       const roomTarget = await waitForTarget(port, (t) => t.url.includes('room.html'));
       const room = new CdpClient(roomTarget.webSocketDebuggerUrl);
@@ -504,7 +554,7 @@ async function runTests() {
       // First D press fails cleanly
       await room.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
       await room.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68 });
-      await sleep(300);
+      await room.waitEval('!pendingTrip && room.deskFailedUntil > t');
 
       const afterFail = await room.eval(`({ x: pet.x, y: pet.y, at: pet.at, napUntil: g.napUntil, away, hasFailureIcon: room.deskFailedUntil > t })`);
       assert.equal(afterFail.away, null);
@@ -523,24 +573,22 @@ async function runTests() {
 
       await room.eval(`window.close()`).catch(() => {});
       await room.close();
-      await waitForExit(child);
+      assert.equal(await waitForExit(child), 0);
     } catch (err) {
       console.error('TEST FAILED LOGS:\n', getLogs());
       throw err;
     } finally {
-      try { child.kill(); } catch {}
-      await safeCleanup(userData);
+      await cleanupProfile(child, userData);
     }
-  }
+  });
 
-  // --- TEST 4: Corrupt save shows visible recovery UI, does NOT overwrite, and recovers from backup ---
-  {
+  await group('Save recovery', async () => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'oj-e2e-corrupt-'));
     const saveDir = path.join(userData, 'save');
     fs.mkdirSync(saveDir, { recursive: true });
     fs.writeFileSync(path.join(saveDir, 'room.json'), '{not valid json!!!', 'utf8');
     fs.writeFileSync(path.join(saveDir, 'room.json.bak'), JSON.stringify(makeLiveSave({ name: '备冻', hue: 5 })), 'utf8');
-    const port = 9244;
+    const port = await debugPort();
     const { child, getLogs } = launchApp(userData, port);
     try {
       const roomTarget = await waitForTarget(port, (t) => t.url.includes('room.html'));
@@ -569,16 +617,17 @@ async function runTests() {
 
       await room.eval(`window.close()`).catch(() => {});
       await room.close();
-      await waitForExit(child);
+      assert.equal(await waitForExit(child), 0);
     } catch (err) {
       console.error('TEST FAILED LOGS:\n', getLogs());
       throw err;
     } finally {
-      try { child.kill(); } catch {}
-      await safeCleanup(userData);
+      await cleanupProfile(child, userData);
     }
-  }
+  });
 
+  if (failures.length) throw new AggregateError(failures, 'One or more E2E groups failed');
+  assert.equal(results.length, 11, 'Incomplete E2E run');
   console.log(`\nALL ${results.length} E2E SCENARIOS PASSED!`);
 }
 

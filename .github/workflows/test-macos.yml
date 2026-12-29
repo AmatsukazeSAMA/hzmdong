@@ -1,36 +1,39 @@
-name: OneJelly macOS tests
+name: OneJelly desktop checks
 
 on:
   push:
     branches: [test/macos-electron]
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        description: Platforms to test
+        required: true
+        default: all
+        options: [all, arm64, x64, windows]
 
 permissions:
   contents: read
 
 jobs:
   mac:
-    name: ${{ matrix.name }} (${{ matrix.arch }})
+    if: inputs.target != 'windows'
+    name: ${{ matrix.arch == 'arm64' && 'Apple Silicon (arm64)' || 'Intel (x64)' }}
     concurrency:
-      group: onejelly-${{ github.ref }}-${{ matrix.os }}
+      group: onejelly-${{ github.ref }}-${{ matrix.arch }}
       cancel-in-progress: false
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Apple Silicon
-            os: macos-26
-            arch: arm64
-            cpu: arm64
-          - name: Intel
-            os: macos-26-intel
-            arch: x64
-            cpu: x86_64
+        arch: ${{ fromJSON(inputs.target == 'arm64' && '["arm64"]' || inputs.target == 'x64' && '["x64"]' || '["arm64","x64"]') }}
     defaults:
       run:
         shell: bash
         working-directory: onejelly-desktop
+    env:
+      CPU: ${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,28 +43,40 @@ jobs:
           node-version: 24
           architecture: ${{ matrix.arch }}
           package-manager-cache: false
-      - name: Verify native host and install locked dependencies
-        id: install
+      - name: Verify native Mac and Node architectures
+        id: host
         run: |
           sw_vers
           uname -m
           node -p "process.platform + ' ' + process.arch + ' ' + process.version"
-          test "$(uname -m)" = "${{ matrix.cpu }}"
+          test "$(uname -m)" = "$CPU"
           test "$(node -p process.arch)" = "${{ matrix.arch }}"
           xcrun --sdk macosx --show-sdk-version
-          npm ci
-          npm --prefix mcp-server ci --ignore-scripts
+      - name: Install the desktop dependencies
+        id: install
+        run: npm ci --no-audit --no-fund
+      - name: Install optional MCP dependencies
+        id: mcp
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        run: npm --prefix mcp-server ci --ignore-scripts --no-audit --no-fund
       - name: Save files, displays, bridge, native audio and rhythm
-        run: |
-          npm run test:unit
-          npm --prefix mcp-server test
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        run: npm run test:unit
+      - name: MCP protocols and discovery
+        if: ${{ !cancelled() && steps.mcp.outcome == 'success' }}
+        run: npm --prefix mcp-server test
+      - name: First paint, recovery and rendering
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 3
+        run: node_modules/.bin/electron test/room.js
       - name: Room, sketchbook and pointer input
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run test:room
+        timeout-minutes: 2
+        run: node_modules/.bin/electron test/roomInteractions.js
       - name: Native windows, menu bar, drag and D-only rhythm
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 4
         run: |
-          # AppKit asks the user's Dock to miniaturize and restore windows.
           if ! pgrep -x Dock; then
             open -g /System/Library/CoreServices/Dock.app
           fi
@@ -70,9 +85,10 @@ jobs:
         id: build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run build
-      - name: Verify the disk image, app signature and helper architecture
-        id: verify
+      - name: Verify, mount and copy the disk image
+        id: image
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 3
         run: |
           images=(dist/*.dmg)
           test "${#images[@]}" = 1
@@ -83,56 +99,65 @@ jobs:
           app="$RUNNER_TEMP/小冻 Test/OneJelly.app"
           mkdir -p "$(dirname "$app")"
           ditto "$mount/OneJelly.app" "$app"
-          helper="$app/Contents/Resources/audio/OneJellyAudio"
-          test -x "$helper"
-          plutil -extract NSAudioCaptureUsageDescription raw "$app/Contents/Info.plist"
-          main="$app/Contents/MacOS/OneJelly"
-          file "$main" "$helper"
-          lipo "$main" -verify_arch ${{ matrix.cpu }}
-          # Xcode 27's lipo treats a second architecture as another input file.
-          for arch in arm64 x86_64; do
-            lipo "$helper" -verify_arch "$arch"
-          done
-          codesign --verify --deep --strict --verbose=2 "$app"
-          codesign --verify --strict --verbose=2 "$helper"
-          # No --listen argument: exercise the real loader without opening a tap.
-          status=0
-          "$helper" || status=$?
-          test "$status" = 1
-          echo "ONEJELLY_TEST_APP=$app" >> "$GITHUB_ENV"
-      - name: Play through the installed app and check repeated handoffs
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
+          test -x "$app/Contents/MacOS/OneJelly"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+      - name: Select the best available test target
+        id: target
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
+          FROM_IMAGE: ${{ steps.image.outputs.app }}
+        run: |
+          app="$FROM_IMAGE"
+          kind=DMG
+          if [[ -z "$app" ]]; then
+            kind="unpacked app (DMG test failed)"
+            app=dist/mac/OneJelly.app
+            if [[ "$CPU" = arm64 ]]; then app=dist/mac-arm64/OneJelly.app; fi
+            if [[ ! -x "$app/Contents/MacOS/OneJelly" ]]; then
+              kind="source only (no runnable app)"
+              app=--source
+            fi
+          fi
+          echo "Testing $kind on $CPU"
+          echo "### $CPU — $kind" >> "$GITHUB_STEP_SUMMARY"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+      - name: Check native executables, helper and signatures
+        if: ${{ !cancelled() && steps.target.outcome == 'success' && steps.target.outputs.app != '--source' }}
+        env:
+          APP: ${{ steps.target.outputs.app }}
+        run: bash test/check-mac-bundle.sh "$APP" "$CPU"
+      - name: Play through five independent groups and check repeated handoffs
+        if: ${{ !cancelled() && steps.target.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          APP: ${{ steps.target.outputs.app }}
           ONEJELLY_SCREENSHOTS: ${{ runner.temp }}/onejelly-screens
-        run: node test/e2e.js "$ONEJELLY_TEST_APP"
-      - name: Check optional MCP against the installed app
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-        run: node mcp-server/desktop.test.js "$ONEJELLY_TEST_APP"
+        run: node test/e2e.js "$APP"
+      - name: Check optional MCP in a fresh profile
+        if: ${{ !cancelled() && steps.target.outcome == 'success' && steps.mcp.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          APP: ${{ steps.target.outputs.app }}
+        run: node mcp-server/desktop.test.js "$APP"
       - name: Cross-check Apple Silicon packaging on Intel
-        if: ${{ !cancelled() && matrix.arch == 'x64' && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.arch == 'x64' && steps.install.outcome == 'success' }}
         run: |
           npm run build:dir -- --arm64 --config.directories.output=dist/arm-check
-          app="dist/arm-check/mac-arm64/OneJelly.app"
-          for file in "$app/Contents/MacOS/OneJelly" \
-                      "$app/Contents/Frameworks/Electron Framework.framework/Electron Framework" \
-                      "$app/Contents/Resources/audio/OneJellyAudio"; do
-            file "$file"
-            lipo "$file" -verify_arch arm64
-          done
-          codesign --verify --deep --strict "$app"
+          bash test/check-mac-bundle.sh dist/arm-check/mac-arm64/OneJelly.app arm64
       - name: Keep only game-window screenshots
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.target.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: game-windows-${{ matrix.arch }}
+          name: game-windows-${{ matrix.arch }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/onejelly-screens/*.png
           retention-days: 3
-          if-no-files-found: warn
+          if-no-files-found: error
 
   windows:
     name: Windows regression (x64)
+    if: inputs.target == 'windows' || inputs.target == 'all' || github.event_name == 'push'
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: onejelly-desktop
@@ -144,12 +169,23 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: npm ci
-      - run: npm --prefix mcp-server ci --ignore-scripts
+      - run: npm ci --no-audit --no-fund
+        id: install
+      - run: npm --prefix mcp-server ci --ignore-scripts --no-audit --no-fund
+        id: mcp
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run test:unit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm --prefix mcp-server test
+        if: ${{ !cancelled() && steps.mcp.outcome == 'success' }}
       - run: npm run test:room
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run test:desktop
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run build:dir
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: node test/e2e.js dist/win-unpacked/OneJelly.exe
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       - run: node mcp-server/desktop.test.js dist/win-unpacked/OneJelly.exe
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.mcp.outcome == 'success' }}
