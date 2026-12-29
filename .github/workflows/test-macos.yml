@@ -3,6 +3,15 @@ name: OneJelly desktop checks
 on:
   push:
     branches: [test/macos-electron]
+    paths:
+      - 'index.html'
+      - 'onejelly-desktop/src/**'
+      - 'onejelly-desktop/build/**'
+      - 'onejelly-desktop/scripts/**'
+      - 'onejelly-desktop/test/**'
+      - 'onejelly-desktop/mcp-server/**'
+      - 'onejelly-desktop/package*.json'
+      - '!**/*.md'
   workflow_dispatch:
     inputs:
       target:

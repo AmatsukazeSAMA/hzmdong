@@ -19,11 +19,11 @@
 
 ## 运行桌宠
 
-这里是 **Electron 桌宠的 macOS 测试分支**，支持 Apple Silicon 和 Intel，也保留 Windows 10 / 11 x64 版。小冻浮在其他窗口上方，周围透明的地方可以点穿。最小化小屋后，桌宠和番茄钟继续运行。
+这是 **Electron 桌宠版的 macOS Beta 分支**，支持 Apple Silicon 和 Intel Mac，也保留了 Windows 10 / 11 x64 版。小冻会浮在其他窗口上方，点它周围的透明区域仍能操作下方应用。收起小屋后，桌宠和番茄钟继续运行。
 
-安装 [Node.js](https://nodejs.org/zh-cn/download) 22.12 或更高版本，建议 24 LTS。[下载测试分支源码 ZIP](https://github.com/AmatsukazeSAMA/hzmdong/archive/refs/heads/test/macos-electron.zip)，解压整个仓库，在 `onejelly-desktop` 目录打开终端。
+安装 [Node.js](https://nodejs.org/zh-cn/download) 22.12 或更高版本，建议 24 LTS。[下载 macOS 测试分支源码 ZIP](https://github.com/AmatsukazeSAMA/hzmdong/archive/refs/heads/test/macos-electron.zip)，解压整个仓库，在 `onejelly-desktop` 目录打开终端。
 
-### macOS
+### macOS（Beta）
 
 推荐使用 macOS 14.2 或更新版本。首次构建需要 [Xcode 命令行工具](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)。使用与 Mac 芯片匹配的 Node.js。
 
@@ -37,7 +37,7 @@ open dist/mac*/OneJelly.app
 
 ### Windows
 
-在 PowerShell 逐行运行以下命令。
+只在 Windows 上玩，可以直接使用 [Windows 主分支](https://github.com/AmatsukazeSAMA/hzmdong/tree/main)。要对照测试本分支，在 PowerShell 逐行运行以下命令。
 
 ```powershell
 npm.cmd ci

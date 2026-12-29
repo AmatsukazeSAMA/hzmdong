@@ -1,8 +1,8 @@
 # OneJelly — Electron Desktop Pet
 
-本分支提供 Windows x64 和 macOS（Apple Silicon / Intel）桌宠。要先了解玩法和按键，请看[仓库首页](../README.md)。本页说明编译、验证、声音处理和存档恢复。
+这里是 `test/macos-electron` 分支的 Electron 桌宠源码，支持 macOS（Beta，适用于 Apple Silicon 和 Intel）和 Windows x64。要先了解玩法和按键，请看[仓库首页](../README.md)。本页说明编译、验证、声音处理和存档恢复。
 
-## macOS
+## macOS（Beta）
 
 准备 [Node.js](https://nodejs.org/zh-cn/download) 24 LTS 和带 macOS 14.2 或更高版本 SDK 的 Xcode 命令行工具。下载整个仓库，在 `onejelly-desktop` 目录打开终端。没有命令行工具时先执行一次 `xcode-select --install`，按系统提示安装。
 
@@ -59,13 +59,22 @@ npm.cmd run build
 | --- | --- |
 | `npm.cmd run test:unit` | 存档保护、多屏边界、桥接、音频进程、频段计算和律动动作。使用内存里的信号，不播放声音。 |
 | `npm.cmd run test:room` | 在隔离窗口中对照根目录 HTML，随后用真实预加载脚本和临时存档模拟拖动、取消、双指缩放、冰箱取物、画本越界和重新打开房间。 |
-| `npm.cmd run test:desktop` | 打开临时窗口，验证慢读档、最小化、菜单栏或托盘、外出和召回。声音输入使用模拟频段。 |
+| `npm.cmd run test:desktop` | 打开临时窗口，验证慢读档、最小化、菜单栏或托盘和召回。另测 8 轮取消后立即重开，其中 4 轮模拟动画确认丢失。在 Mac 上还会模拟订阅失败、恢复与取消。声音输入使用模拟频段。 |
 | `node test/e2e.js` | 用本地 Electron 完整测试孵化、养成、桌宠交接、番茄钟、单实例和坏档恢复。 |
 | `node test/e2e.js dist/OneJelly.exe` | 用实际便携文件重复完整流程。请在可交互的 Windows 桌面上运行。 |
 
-完整测试使用临时用户目录和本机调试端口。macOS 上可在构建后执行 `node test/e2e.js dist/mac*/OneJelly.app`。端到端测试在 Mac 上关闭真实声音捕获，避免弹出授权请求。
+端到端测试会创建临时存档，使用本机临时调试端口并关闭系统声音采集。macOS 构建完成后可执行 `node test/e2e.js dist/mac*/OneJelly.app`。11 个场景分成 5 组，各组用独立存档运行。一组失败后，其余组仍会执行，最终报告保留失败结果。
 
-[测试工作流](../.github/workflows/test-macos.yml) 只响应 `test/macos-electron` 分支推送。在两类 Mac 上分别校验 CPU 架构、编译原生声音分析器、挂载 DMG、验证应用签名，再从带空格和中文的独立目录运行游戏与可选 MCP 测试。Windows 同步回归。工作流只留存三天的游戏窗口截图。
+### GitHub Actions
+
+[桌宠测试工作流](../.github/workflows/test-macos.yml) 只在向 `test/macos-electron` 推送应用、测试、构建脚本或依赖变更时自动运行。它会检查两种 Mac，Windows 按上面的命令在本机验证。只改文档不会占用云端机器。
+
+在 [Actions 运行记录](https://github.com/AmatsukazeSAMA/hzmdong/actions?query=branch%3Atest%2Fmacos-electron) 中查看对应提交。某个平台因未分配到机器而取消时，可以只重新运行该作业。工作流只保留 3 天的游戏窗口截图，不上传安装包。
+
+- 每台 Mac 在同一次分配中完成架构核对、声音分析器编译、窗口交互、DMG 安装、签名校验、端到端和 MCP 测试。Intel Mac 还会交叉构建 ARM 应用并检查可执行文件的架构。原生运行结果以对应平台的作业为准。
+- 工作流优先从 DMG 复制出应用，在含中文和空格的目录里启动。如果镜像步骤失败，会继续测试构建目录里的应用。没有可运行的应用包时，改用源码运行。各自的测试目标会写入运行摘要，构建或校验失败依然会让作业报错。
+
+### 手动体验
 
 建议另在真实桌面上确认三件事。
 
@@ -76,6 +85,7 @@ npm.cmd run build
 ## 窗口和输入
 
 - 小屋先读取本地存档，再显示第一帧或恢复界面。最小化后房间暂停重画，时间和番茄钟继续推进。Mac 可用菜单栏「显示小屋」或程序坞恢复，Windows 可单击托盘图标。双击小冻则同时召回桌宠。
+- Mac 上若桌宠窗口在 2.5 秒内未订阅状态，小屋会在原来的 6 秒等待时间内重建一次隐藏窗口。期间按 D 取消，不会再弹出窗口。
 - 桌宠为透明置顶窗口。只有小冻身体的像素响应鼠标，名字、计时器和周围透明区域均可穿透。按住后会保留这次操作，防止小冻跳动时丢失拖动。
 - 按 <kbd>Esc</kbd>、切到其他窗口或失去指针捕获会取消房间里的拖动。固定的书本可以点读。阳台画本可以移动，即使有画或正在作画也可以拖动。
 
