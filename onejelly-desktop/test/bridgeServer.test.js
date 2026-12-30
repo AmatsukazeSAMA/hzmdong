@@ -31,7 +31,7 @@ test('bridgeServer enforces Bearer auth, blocks cross-origin, dispatches state/l
   const bridge = createBridgeServer({
     port: 0,
     discoveryPath,
-    appVersion: '2.12.7',
+    appVersion: '2.12.8',
     dispatchToRoom: async (req) => {
       dispatched.push(req);
       if (req.type === 'state.get') return { ok: true, state: { stage: 'live', name: '青冻', hue: 12 } };
@@ -56,7 +56,7 @@ test('bridgeServer enforces Bearer auth, blocks cross-origin, dispatches state/l
     // Health check works without auth
     const health = await (await fetch(`${base}/health`)).json();
     assert.equal(health.ok, true);
-    assert.equal(health.version, '2.12.7');
+    assert.equal(health.version, '2.12.8');
 
     // Missing auth returns 401
     const unauth = await fetch(`${base}/v1/state`);

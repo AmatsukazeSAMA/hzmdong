@@ -1,7 +1,7 @@
 {
   "name": "onejelly-desktop",
-  "version": "2.12.7",
-  "description": "一颗小冻 · Electron 桌宠版 2.12.7 (Windows x64)",
+  "version": "2.12.8",
+  "description": "一颗小冻 · Electron 桌宠版 2.12.8 (Windows x64)",
   "main": "src/main/index.js",
   "author": "OneJelly",
   "license": "UNLICENSED",

@@ -144,7 +144,7 @@ function createBridgeServer({
   port = DEFAULT_BRIDGE_PORT,
   token = '',
   discoveryPath = '',
-  appVersion = '2.12.7',
+  appVersion = '2.12.8',
   dispatchToRoom
 }) {
   if (typeof dispatchToRoom !== 'function') {

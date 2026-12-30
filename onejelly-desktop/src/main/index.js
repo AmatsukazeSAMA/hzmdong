@@ -266,7 +266,7 @@ function createRoomWindow() {
     height: 720,
     minWidth: 520,
     minHeight: 420,
-    title: '一颗小冻 · 2.12.7',
+    title: '一颗小冻 · 2.12.8',
     backgroundColor: '#c3e9ea',
     autoHideMenuBar: true,
     show: false,

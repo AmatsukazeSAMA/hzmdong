@@ -73,4 +73,4 @@ npm.cmd start
 - **浏览器试玩**。打开根目录的 [index.html](index.html) 即可。网页版与 Electron 分开存档，网页小窗不包含 Windows 托盘和系统声音律动。
 - **可选的 AI 互动**。使用 [本地 MCP Server](onejelly-desktop/docs/MCP-BRIDGE.md) 查询状态、开灯、喂食或收信。默认关闭。通过 MCP 呼出桌宠也不会启动音频监听。
 
-房间玩法基于[一颗小冻 2.12.7](https://github.com/k84t5rfb6r-ux/hzmdong/commit/1b9a1167c42295e6a1b0e3b54181a7cff5253488)。顶部动图用模拟频段演示三种配色与动作，实际游戏中一只小冻会随声音变换表情。
+房间玩法基于[一颗小冻 2.12.8](https://github.com/k84t5rfb6r-ux/hzmdong/commit/5e6211174ba77a3de1c9d835e83bd0c6cda4edc2)。顶部动图用模拟频段演示三种配色与动作，实际游戏中一只小冻会随声音变换表情。
