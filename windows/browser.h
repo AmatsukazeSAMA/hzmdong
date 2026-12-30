@@ -4,6 +4,39 @@
 static constexpr wchar_t RoomURL[]=L"https://onejelly.invalid/index.html";
 #include "bridge.h"
 static bool trusted(LPCWSTR s){return s&&wcscmp(s,RoomURL)==0;}
+// WebView2 routes typing to its own process. Install this before any page
+// script so a bare postMessage or a synthetic keyboard event cannot opt in.
+static std::wstring keyTag;
+static wchar_t pendingKey=0;
+static ULONGLONG keyAt=0;
+static HRESULT navigateRoom(HRESULT hr,LPCWSTR){
+    if(FAILED(hr))keyTag.clear(); // keep quiet mode available
+    if(web&&FAILED(web->Navigate(RoomURL)))fail(L"不能打开本地 index.html。");
+    return S_OK;
+}
+static void loadRoom(){
+    GUID id={};wchar_t tag[40]={};
+    if(FAILED(CoCreateGuid(&id))||!StringFromGUID2(id,tag,ARRAYSIZE(tag))){
+        navigateRoom(E_FAIL,nullptr);return;
+    }
+    keyTag=tag;
+    std::wstring guard=L"((tag)=>{";
+    guard+=LR"js(
+      if(window!==window.top)return
+      const api=window.chrome.webview,send=api.postMessage.bind(api)
+      window.addEventListener('keydown',e=>{
+        if(!e.isTrusted||e.repeat||e.isComposing||e.keyCode===229||
+           e.ctrlKey||e.shiftKey||e.altKey||e.metaKey||
+           e.target?.isContentEditable||e.target?.matches?.('input,textarea,select'))return
+        if(e.code==='KeyR')send(tag+'R')
+        else if(e.code==='KeyD'||e.key?.toLowerCase()==='d')send(tag+'D')
+      },true)
+    })(')js";
+    guard+=keyTag+L"')";
+    if(FAILED(web->AddScriptToExecuteOnDocumentCreated(guard.c_str(),
+        Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(navigateRoom).Get())))
+        navigateRoom(E_FAIL,nullptr);
+}
 static HRESULT onResource(ICoreWebView2*,ICoreWebView2WebResourceRequestedEventArgs* args){
     ComPtr<ICoreWebView2WebResourceRequest> req;
     if(FAILED(args->get_Request(&req)))return E_FAIL;
@@ -26,13 +59,20 @@ static HRESULT onMessage(ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs
     const std::wstring s(raw);CoTaskMemFree(raw);
     if(s==L"ready"){
         KillTimer(room,WaitTimer);ready=true;
-        SetWindowTextW(room,L"一颗小冻 · 2.12.7");
+        SetWindowTextW(room,L"一颗小冻 · 2.12.8");
         controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-    }else if(s==L"failed")fail(L"小冻绘制失败，请确认 index.html 是兼容的 2.12.7 版本。");
+    }else if(s==L"failed")fail(L"小冻绘制失败，请确认 index.html 是兼容的 2.12.8 版本。");
     else if(ready){
-        if(s==L"frame"||s==L"named")onFrame(s==L"named");
-        else if(s==L"home")returnToRoom();
-        else if(s==L"out"||s==L"drop")newTrip(s==L"drop");
+        if(!keyTag.empty()&&s.size()==keyTag.size()+1&&s.compare(0,keyTag.size(),keyTag)==0){
+            pendingKey=s.back();keyAt=GetTickCount64();
+        }else if(s==L"frame"||s==L"named")onFrame(s==L"named");
+        else{
+            const auto key=GetTickCount64()-keyAt<1000?pendingKey:0;
+            pendingKey=0;
+            if(s==L"home")returnToRoom();
+            else if(s==L"music"||s==L"out"||s==L"drop")newTrip(s==L"drop",s==L"music"&&key=='D');
+            else if(s==L"toggle"&&key=='R')toggleRhythm();
+        }
     }
     return S_OK;
 }
@@ -118,7 +158,7 @@ static HRESULT onController(HRESULT hr,ICoreWebView2Controller* value){
         fail(L"无法建立本地页面连接。");return S_OK;
     }
     sizeView();
-    if(FAILED(web->Navigate(RoomURL)))fail(L"不能打开本地 index.html。");
+    loadRoom();
     return S_OK;
 }
 static HRESULT onEnvironment(HRESULT hr,ICoreWebView2Environment* value){

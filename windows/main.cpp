@@ -11,7 +11,9 @@
 #include <vector>
 #include <algorithm>
 #include <cstdint>
+#include <cwchar>
 #include <WebView2.h>
+#include "audio.h"
 
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Callback;
@@ -55,6 +57,7 @@ static LRESULT CALLBACK roomProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         SetForegroundWindow(hwnd);return 0;
     case WM_CLOSE:
         KillTimer(hwnd,FrameTimer);KillTimer(hwnd,WaitTimer);
+        meter.stop();
         if(pet)DestroyWindow(pet);
         if(controller)controller->Close();
         shared.Reset();web.Reset();controller.Reset();env.Reset();

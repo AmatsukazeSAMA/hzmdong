@@ -9,6 +9,26 @@ static POINT center{}, pressAt{}, dragStart{};
 static bool pressed=false, moved=false;
 static ULONGLONG pressTime=0, linger=0, sentAt=0;
 static UINT dpi=96;
+static PlaybackMeter meter;
+static bool musicTrip=false,rhythmEnabled=true;
+static uint64_t lastSequence=0;
+static ULONGLONG lastSound=0;
+
+static bool plainKey(LPARAM flags){
+    return !(flags&(1L<<30))&&GetKeyState(VK_CONTROL)>=0&&GetKeyState(VK_MENU)>=0&&
+        GetKeyState(VK_SHIFT)>=0&&GetKeyState(VK_LWIN)>=0&&GetKeyState(VK_RWIN)>=0;
+}
+static void applyRhythm(){
+    lastSequence=lastSound=0;
+    const bool active=musicTrip&&rhythmEnabled;
+    if(active)meter.start();else meter.stop();
+    SetTimer(room,FrameTimer,active?25:80,nullptr);
+}
+static void toggleRhythm(){
+    if(!outside||!musicTrip||!IsWindowVisible(pet)||pressed)return;
+    rhythmEnabled=!rhythmEnabled;
+    applyRhythm();
+}
 static HDC dibDC=nullptr;
 static HBITMAP dib=nullptr;
 static HGDIOBJ originalBmp=nullptr;
@@ -77,8 +97,9 @@ static bool drawPet(){
     POINT pos=anchor(),zero={};
     return !!UpdateLayeredWindow(pet,nullptr,&pos,&size,dibDC,&zero,0,&blend,ULW_ALPHA);
 }
-static void newTrip(bool dropped){
+static void newTrip(bool dropped,bool fromKey){
     if(outside)return;
+    musicTrip=fromKey&&!dropped;
     if(dropped)GetCursorPos(&center);
     else if(!placed){
         RECT r={};GetWindowRect(room,&r);
@@ -99,6 +120,7 @@ static void newTrip(bool dropped){
 }
 static void returnToRoom(){
     if(!outside)return;
+    meter.stop();musicTrip=false;
     outside=waiting=false;pressed=false;linger=0;
     KillTimer(room,FrameTimer);
     if(GetCapture()==pet)ReleaseCapture();
@@ -122,6 +144,7 @@ static void onFrame(bool withName){
         ShowWindow(pet,SW_SHOW);
         SetForegroundWindow(pet);
         ShowWindow(room,SW_SHOWMINNOACTIVE);
+        if(musicTrip)applyRhythm();
     }
 }
 static void tickPet(){
@@ -131,9 +154,27 @@ static void tickPet(){
         if(ms-sentAt>4000)requestHome();
         return;
     }
-    bool showName=(pressed&&!moved&&ms-pressTime>=5000)||ms<linger;
+    const bool showName=(pressed&&!moved&&ms-pressTime>=5000)||ms<linger;
+    const wchar_t* status=musicTrip?L"paused":L"quiet";
+    wchar_t levels[128]=L"null";
+    if(musicTrip&&rhythmEnabled){
+        const auto v=meter.read();
+        status=v.available?L"on":L"unavailable";
+        const bool fresh=v.available&&v.sequence!=lastSequence;
+        if(fresh&&v.level>0.0005f)lastSound=ms;
+        // Poll even in silence, but only paint at the dance rate during a
+        // sound and its release. No-device retries use the idle paint rate.
+        if(!pressed&&!showName&&ms-lastSound>600&&ms-sentAt<75)return;
+        if(fresh&&!pressed&&!showName)
+            swprintf_s(levels,L"{\"bass\":%.7f,\"mid\":%.7f,\"high\":%.7f,\"level\":%.7f}",
+                       v.bass,v.mid,v.high,v.level);
+        lastSequence=v.sequence;
+    }
+    wchar_t frame[256];
+    swprintf_s(frame,L"{\"tick\":\"%s\",\"audio\":\"%s\",\"levels\":%s}",
+               showName?L"name":pressed?L"hold":L"frame",status,levels);
     waiting=true;sentAt=ms;
-    if(FAILED(web->PostWebMessageAsString(showName?L"name":L"tick")))requestHome();
+    if(FAILED(web->PostWebMessageAsJson(frame)))requestHome();
 }
 static POINT pointerPos(HWND hwnd,LPARAM lp){
     POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
@@ -165,9 +206,10 @@ static LRESULT CALLBACK petProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_LBUTTONDBLCLK:
     case WM_CLOSE:requestHome();return 0;
     case WM_KEYDOWN:
-        if((wp=='D'||wp==VK_ESCAPE)&&!(lp&(1L<<30))&&!pressed&&
-           GetKeyState(VK_CONTROL)>=0&&GetKeyState(VK_MENU)>=0&&
-           GetKeyState(VK_LWIN)>=0&&GetKeyState(VK_RWIN)>=0)requestHome();
+        if(!pressed&&plainKey(lp)){
+            if(wp=='D'||wp==VK_ESCAPE)requestHome();
+            else if(wp=='R')toggleRhythm();
+        }
         return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
