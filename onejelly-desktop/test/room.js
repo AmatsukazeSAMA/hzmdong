@@ -98,6 +98,20 @@ function checkRoom() {
   [pet.x, pet.y] = home;
   redraw();
   expect(identical(), 'Pet left pixels behind');
+
+  // 2.12.8: reserve the chair while the pet approaches, but don't draw it
+  // as seated in midair. A stand can hold a single item across reloads.
+  pet.move = { points: [[290, 275], place('chair')] };
+  expect(petOnChair(true) && !petOnChair(), 'Chair reservation lost during a hop');
+  pet.move = null;
+  expect(!findDecor('flowers', 446, 244), 'Flowers displaced the radio');
+  flatLayout('radio', 202, 322, 'floor');
+  const stand = findDecor('flowers', 446, 244);
+  expect(stand?.join() === '446,244,stand', 'Empty stand rejected flowers');
+  relocateProp('flowers', stand);
+  expect(!findDecor('lamp', 446, 244), 'Stand accepted a second object');
+  expect(house(JSON.parse(JSON.stringify(g))).furn.flowers?.join() === stand.join(), 'Daisy lost on reload');
+  expect(!clearFloorArt('ball', 337, 230), 'Ball can clip through the desk');
   expect(!errors.length, errors.join(', '));
   return document.title;
 }

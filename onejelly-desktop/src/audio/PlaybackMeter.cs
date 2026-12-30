@@ -41,21 +41,41 @@ internal static class PlaybackMeter
         finally { if (current != null) Marshal.ReleaseComObject(current); }
     }
 
+    private static T Activate<T>(IMMDevice device) where T : class
+    {
+        const uint AllContexts = 23;
+        Guid iid = typeof(T).GUID;
+        object service;
+        return device.Activate(ref iid, AllContexts, IntPtr.Zero, out service) >= 0 ? service as T : null;
+    }
+
+    // A hardware mute or zero master volume may be applied after the loopback mix.
+    private static bool IsMuted(IAudioEndpointVolume volume)
+    {
+        bool mute;
+        float gain;
+        return volume != null && ((volume.GetMute(out mute) >= 0 && mute) ||
+            (volume.GetMasterVolumeLevelScalar(out gain) >= 0 && gain <= 0));
+    }
+
     private static void Listen(Stream output)
     {
-        const uint Loopback = 0x00020000, AllContexts = 23;
+        const uint Loopback = 0x00020000;
         const int Shared = 0;
         IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
         IMMDevice device = null;
         IAudioClient client = null;
+        IAudioEndpointVolume volume = null;
         bool started = false;
         IAudioCaptureClient capture = null;
         IntPtr format = IntPtr.Zero;
         try
         {
             string id = DefaultOutput(devices, out device);
-            Guid clientId = typeof(IAudioClient).GUID, captureId = typeof(IAudioCaptureClient).GUID;
-            device.Activate(ref clientId, AllContexts, IntPtr.Zero, out client);
+            Guid captureId = typeof(IAudioCaptureClient).GUID;
+            client = Activate<IAudioClient>(device);
+            if (client == null) throw new NotSupportedException();
+            volume = Activate<IAudioEndpointVolume>(device); // Optional on some endpoints.
             client.GetMixFormat(out format);
             // Buffer up to 100 ms. Drain the available packets about 30 times a second.
             client.Initialize(Shared, Loopback, 1000000, 0, format, IntPtr.Zero);
@@ -86,6 +106,7 @@ internal static class PlaybackMeter
                     capture.GetNextPacketSize(out frames);
                 }
                 meter.ReadAndReset(Levels);
+                if (IsMuted(volume)) Array.Clear(Levels, 0, Levels.Length);
                 Send(output, true);
             }
         }
@@ -97,6 +118,7 @@ internal static class PlaybackMeter
                 catch (ExternalException) { } // Device may already have disconnected.
             }
             if (capture != null) Marshal.ReleaseComObject(capture);
+            if (volume != null) Marshal.ReleaseComObject(volume);
             if (client != null) Marshal.ReleaseComObject(client);
             if (device != null) Marshal.ReleaseComObject(device);
             Marshal.FreeCoTaskMem(format);
